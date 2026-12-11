@@ -1,6 +1,8 @@
 package com.ruletas.client;
 
+import com.mojang.logging.LogUtils;
 import com.ruletas.RuletasMod;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
@@ -9,46 +11,54 @@ import net.minecraftforge.eventbus.api.Event;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
+import org.slf4j.Logger;
 
 import java.lang.reflect.Method;
 import java.util.function.Consumer;
 
 @Mod.EventBusSubscriber(modid = RuletasMod.ID, bus = Mod.EventBusSubscriber.Bus.FORGE, value = Dist.CLIENT)
 public final class ClientEvents {
+    private static final Logger LOG = LogUtils.getLogger();
+    private static long lastFrame = Long.MIN_VALUE;
+    private static boolean loggedFirst;
+    private static Method getGraphics;
+
     private ClientEvents() {}
 
     /**
-     * El evento que se dispara al dibujar el HUD cambia de nombre entre versiones de Forge
+     * Se llama explícitamente desde RuletasMod (en el cliente). El evento del HUD cambia de nombre entre versiones de Forge
      * (RenderGuiLayerEvent.Post / RenderGuiEvent.Post), así que se busca el que exista.
      */
-    static {
-        boolean ok = false;
+    @SuppressWarnings("unchecked")
+    public static void init() {
         for (String n : new String[]{"net.minecraftforge.client.event.RenderGuiLayerEvent$Post",
                                      "net.minecraftforge.client.event.RenderGuiEvent$Post"}) {
             try {
-                @SuppressWarnings("unchecked")
                 Class<Event> c = (Class<Event>) Class.forName(n);
                 Consumer<Event> h = ClientEvents::onHud;
                 MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, c, h);
-                ok = true;
-                break;
+                LOG.info("[ruletas] Escuchando el evento de HUD {}", n);
+                return;
             } catch (ClassNotFoundException ignored) {
                 // probar la siguiente
             }
         }
-        if (!ok) System.err.println("[ruletas] No se encontró ningún evento de HUD: las animaciones no se dibujarán.");
+        LOG.error("[ruletas] No se encontró ningún evento de HUD: las animaciones no se dibujarán.");
     }
 
     private static void onHud(Event ev) {
         try {
-            // RenderGuiLayerEvent se dispara por cada capa del HUD: dibujamos solo una vez por fotograma (capa del chat)
-            Method nm = null;
-            try { nm = ev.getClass().getMethod("getName"); } catch (NoSuchMethodException ignored) { }
-            if (nm != null && !String.valueOf(nm.invoke(ev)).contains("chat")) return;
-            GuiGraphics gg = (GuiGraphics) ev.getClass().getMethod("getGuiGraphics").invoke(ev);
+            Minecraft mc = Minecraft.getInstance();
+            // RenderGuiLayerEvent se dispara por cada capa del HUD: dibujamos solo una vez por fotograma
+            long ft = mc.getFrameTimeNs();
+            if (ft == lastFrame) return;
+            lastFrame = ft;
+            if (getGraphics == null) getGraphics = ev.getClass().getMethod("getGuiGraphics");
+            GuiGraphics gg = (GuiGraphics) getGraphics.invoke(ev);
+            if (!loggedFirst) { loggedFirst = true; LOG.info("[ruletas] El evento de HUD funciona."); }
             ClientFx.render(gg);
         } catch (ReflectiveOperationException e) {
-            // ignorar: no es el evento que esperábamos
+            LOG.error("[ruletas] Error leyendo el evento de HUD", e);
         }
     }
 

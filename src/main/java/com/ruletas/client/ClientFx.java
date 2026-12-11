@@ -48,6 +48,7 @@ public final class ClientFx {
     // =========================================================== paquetes
     public static void onPacket(int type, int n, int col, String txt) {
         Minecraft mc = Minecraft.getInstance();
+        com.mojang.logging.LogUtils.getLogger().info("[ruletas] Paquete recibido: tipo {} n={}", type, n);
         switch (type) {
             case 0 -> mc.setScreen(new RoulettePanelScreen());
             case 1 -> play(n, col, txt);
