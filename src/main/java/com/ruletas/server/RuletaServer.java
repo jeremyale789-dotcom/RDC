@@ -9,6 +9,11 @@ import com.ruletas.net.ModNet;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.TextColor;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
@@ -27,7 +32,7 @@ public final class RuletaServer {
     /** Ticks hasta que aparece el mensaje en el cliente (7,7 s de animación). */
     public static final int RESULT_TICKS = 154;
 
-    private record Pending(long due, CommandSourceStack src, List<String> cmds, String msg) {}
+    private record Pending(long due, CommandSourceStack src, List<String> cmds, String msg, int color, int roulette) {}
     private static final List<Pending> PENDING = new ArrayList<>();
     private static long now = 0;
 
@@ -37,7 +42,7 @@ public final class RuletaServer {
         ModNet.sendToAll(new FxPacket(1, roulette, color, message));
         List<String> cmds = new ArrayList<>();
         for (String c : commands) if (c != null && !c.isBlank()) cmds.add(c.trim());
-        if (!cmds.isEmpty()) PENDING.add(new Pending(now + RESULT_TICKS, src, cmds, message));
+        PENDING.add(new Pending(now + RESULT_TICKS, src, cmds, message == null ? "" : message, color, roulette));
     }
 
     @SubscribeEvent
@@ -48,6 +53,12 @@ public final class RuletaServer {
         List<Pending> due = new ArrayList<>();
         PENDING.removeIf(p -> { if (p.due() <= now) { due.add(p); return true; } return false; });
         for (Pending p : due) {
+            // el mensaje sale en el chat (para todos los jugadores) en el momento del resultado
+            if (!p.msg().isBlank()) {
+                MutableComponent chat = Component.literal("[Ruleta " + p.roulette() + "] ").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+                        .append(Component.literal(p.msg()).withStyle(Style.EMPTY.withColor(TextColor.fromRgb(p.color())).withBold(true)));
+                p.src().getServer().getPlayerList().broadcastSystemMessage(chat, false);
+            }
             String player = p.src().getTextName();
             for (String raw : p.cmds()) {
                 String cmd = raw.startsWith("/") ? raw.substring(1) : raw;

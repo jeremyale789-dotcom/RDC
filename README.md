@@ -14,9 +14,10 @@ En los comandos del panel puedes usar `{mensaje}` y `{jugador}`; por ejemplo `ti
 Se ejecutan con los permisos de quien lanzó la ruleta, en el momento en que aparece el mensaje (7,7 s).
 
 ## Línea de tiempo
-Ruletas 1-5: caída y giro (9 s, el audio de cada vídeo suena sincronizado) -> mensaje a los 7,7 s -> termina a los 12 s.
-Ruleta 6: igual, pero a los 11 s empieza el capibara (18 s): rayos 2D, cabeza que cae con rebote, rayos de fondo y la canción desde el segundo 40.
-Todos los tiempos están al principio de `ClientFx.java`.
+La ruleta (9 s) aparece pequeña arriba en el centro, con el audio de cada video sincronizado. A los 7,7 s suena la campanilla y el **mensaje sale en el chat** (con su color) y se ejecutan los comandos.
+Ruletas 1-5 terminan a los 9,3 s. Ruleta 6: a los 9,4 s empieza el capibara 3D (18 s): rayos 2D en el centro, cabeza que aparece con rebote y efecto glitch rojo/cian, rayos de fondo pequeños y la canción desde el segundo 40.
+El modelo es tu CapibaraModel (`CapibaraFxModel.java`); `HEAD_ONLY = false` en `ClientFx.java` lo muestra entero. Tamaños, posiciones y tiempos están al inicio de `ClientFx.java`.
+Los sonidos se reproducen desde el tick del cliente, así que suenan aunque el dibujo falle.
 
 ## Recursos
 `tools/key.py` convierte los .webm (quita el fondo blanco y crea los atlas de 216 fotogramas); `tools/synth.py` genera los sonidos sintéticos.

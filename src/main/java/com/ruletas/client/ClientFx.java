@@ -1,11 +1,15 @@
 package com.ruletas.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.ruletas.RuletasMod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.Lighting;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.resources.ResourceLocation;
@@ -14,29 +18,35 @@ import net.minecraft.sounds.SoundEvent;
 import java.util.Random;
 
 /**
- * Todo lo que se dibuja y suena en el cliente: la ruleta (vídeo en atlas de 24 fps), el mensaje de color,
- * el cronómetro y, tras la ruleta 6, la secuencia del capibara (rayos 2D, golpe de cabeza, rayos de fondo y canción).
+ * Cliente: la ruleta (pequeña, arriba al centro, como en DEDsafio), sus sonidos, el cronómetro y,
+ * tras la ruleta 6, el capibara 3D con rayos. El mensaje ya NO se dibuja en pantalla: sale en el chat (lo manda el servidor).
+ * El audio y los cambios de fase van en tick() (no dependen del dibujo); render() solo dibuja.
  */
 public final class ClientFx {
     // ---- atlas de la ruleta: 216 fotogramas de 256x256 en una cuadrícula de 16 columnas
     private static final int FPS = 24, FRAMES = 216, COLS = 16, S = 256, TEX_W = 4096, TEX_H = 3584;
-    private static final int HEAD_W = 970, HEAD_H = 585;
 
     // ---- línea de tiempo (segundos desde que empieza la ruleta) -- ajusta aquí si quieres cambiar los tiempos
-    private static final double WHEEL_END = 9.0;     // el vídeo dura 9 s
-    private static final double MSG_T = 7.7;         // aparece el mensaje (los números ya se ven) y se ejecutan los comandos
-    private static final double MSG_OUT_NORMAL = 12.0; // el mensaje desaparece (ruletas 1-5)
-    private static final double MSG_OUT_6 = 11.0;    // en la ruleta 6 el mensaje se va y empieza el capibara
-    private static final double CAPY_DUR = 18.0;     // duración de la secuencia del capibara = duración de la canción recortada
-    private static final double SLAM = 1.7;          // segundo (dentro del capibara) en que cae la cabeza
+    private static final double WHEEL_END = 9.0;      // el vídeo dura 9 s
+    private static final double MSG_T = 7.7;          // resultado: sonido de victoria (y en el chat sale el mensaje)
+    private static final double END_NORMAL = 9.3;     // ruletas 1-5 terminan aquí
+    private static final double CAPY_T = 9.4;         // ruleta 6: empieza el capibara
+    private static final double CAPY_DUR = 18.0;      // duración del capibara = duración de la canción recortada
+    private static final double SLAM = 1.7;           // segundo (dentro del capibara) en que aparece la cabeza
+
+    // ---- tamaño y posición (fracción de la altura de la pantalla)
+    private static final double WHEEL_SIZE = 0.40, WHEEL_CY = 0.27;
+    private static final double CAPY_SIZE = 0.42, CAPY_CY = 0.42;
+    private static final boolean HEAD_ONLY = true;    // false = capibara entero
 
     // ---- estado de la ruleta
-    private static boolean active, started, resultDone, wheelReleased, capyStarted, boomDone;
+    private static boolean active, resultDone, wheelReleased, capyStarted, boomDone, headLoaded;
     private static int roulette, color;
     private static String text = "";
     private static long startNs;
     private static SoundInstance spinSnd, songSnd;
     private static final boolean[] thunderDone = new boolean[4];
+    private static CapibaraFxModel model;
 
     // ---- estado del cronómetro
     private static boolean timerOn, timerUp, timerFinished;
@@ -64,9 +74,14 @@ public final class ClientFx {
         roulette = Math.max(1, Math.min(6, n));
         color = col & 0xFFFFFF;
         text = txt == null ? "" : txt;
-        started = resultDone = wheelReleased = capyStarted = boomDone = false;
+        resultDone = wheelReleased = capyStarted = boomDone = headLoaded = false;
         java.util.Arrays.fill(thunderDone, false);
+        Minecraft mc = Minecraft.getInstance();
+        mc.getTextureManager().getTexture(wheelTex());               // carga la textura antes de arrancar el reloj
+        startNs = System.nanoTime();
         active = true;
+        snd("whoosh", 0.9f, 1f);
+        spinSnd = snd("spin" + roulette, 1f, 1f);                    // el audio original del vídeo (tics sincronizados)
     }
 
     private static void startTimer(int secs, boolean up) {
@@ -84,22 +99,16 @@ public final class ClientFx {
         if (spinSnd != null) mc.getSoundManager().stop(spinSnd);
         if (songSnd != null) mc.getSoundManager().stop(songSnd);
         spinSnd = songSnd = null;
-        if (active) releaseTextures();
+        if (active) {
+            mc.getTextureManager().release(wheelTex());
+            mc.getTextureManager().release(CapibaraFxModel.TEX);
+        }
         active = false;
-    }
-
-    private static void releaseTextures() {
-        Minecraft mc = Minecraft.getInstance();
-        mc.getTextureManager().release(wheelTex());
-        mc.getTextureManager().release(headTex());
     }
 
     // =========================================================== utilidades
     private static ResourceLocation wheelTex() {
         return ResourceLocation.fromNamespaceAndPath(RuletasMod.ID, "textures/gui/ruleta_" + roulette + ".png");
-    }
-    private static ResourceLocation headTex() {
-        return ResourceLocation.fromNamespaceAndPath(RuletasMod.ID, "textures/gui/capy_head.png");
     }
 
     static SoundInstance snd(String name, float vol, float pitch) {
@@ -119,9 +128,51 @@ public final class ClientFx {
 
     private static double clamp(double v, double lo, double hi) { return Math.max(lo, Math.min(hi, v)); }
 
-    private static float easeOutBack(double x) {
-        double c1 = 1.70158, c3 = c1 + 1;
-        return (float) (1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2));
+    private static double elapsed() { return (System.nanoTime() - startNs) / 1e9; }
+
+    // =========================================================== tick: sonidos y fases (no dependen del dibujo)
+    public static void tick() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return;
+        if (active) {
+            double t = elapsed();
+            if (t >= MSG_T && !resultDone) {
+                resultDone = true;
+                snd("win", 1f, 1f);
+                snd("fanfare", 0.8f, 1f);
+            }
+            if (t >= WHEEL_END && !wheelReleased) {
+                wheelReleased = true;
+                mc.getTextureManager().release(wheelTex());
+            }
+            if (roulette == 6 && t >= CAPY_T) {
+                double c = t - CAPY_T;
+                if (!capyStarted) {
+                    capyStarted = true;
+                    mc.getTextureManager().getTexture(CapibaraFxModel.TEX);
+                    songSnd = snd("capy_song", 1f, 1f);               // la canción ya está recortada desde el segundo 40
+                }
+                double[] tt = {0.0, 0.55, 1.15, 1.6};
+                for (int i = 0; i < tt.length; i++) {
+                    if (!thunderDone[i] && c >= tt[i]) { thunderDone[i] = true; snd("thunder", 1f, 0.9f + 0.1f * i); }
+                }
+                if (!boomDone && c >= SLAM) { boomDone = true; snd("boom", 1.2f, 1f); }
+            }
+            double endT = roulette == 6 ? CAPY_T + CAPY_DUR : END_NORMAL;
+            if (t >= endT) stopRoulette();
+        }
+        tickTimer();
+    }
+
+    private static void tickTimer() {
+        if (!timerOn) return;
+        long now = System.nanoTime();
+        double el = (now - timerStartNs) / 1e9;
+        if (timerUp) return;
+        double rem = timerTotal - el;
+        if (rem <= 0) { timerOn = false; timerFinished = true; finishedNs = now; snd("beep_end", 1f, 1f); return; }
+        int s = (int) Math.ceil(rem);
+        if (s <= 5 && s != lastBeep) { lastBeep = s; snd("beep", 1f, s == 1 ? 1.5f : 1f); }
     }
 
     // =========================================================== render principal
@@ -136,139 +187,93 @@ public final class ClientFx {
     }
 
     private static void renderRoulette(GuiGraphics gg, Minecraft mc, int W, int H) {
-        if (!started) {
-            mc.getTextureManager().getTexture(wheelTex());          // carga la textura antes de arrancar el reloj
-            startNs = System.nanoTime();
-            started = true;
-            snd("whoosh", 0.9f, 1f);
-            spinSnd = snd("spin" + roulette, 1f, 1f);               // el audio original del vídeo (tics sincronizados)
-        }
-        double t = (System.nanoTime() - startNs) / 1e9;
-        double msgOut = roulette == 6 ? MSG_OUT_6 : MSG_OUT_NORMAL;
-        double endT = roulette == 6 ? MSG_OUT_6 + CAPY_DUR : MSG_OUT_NORMAL;
-        if (t >= endT) { stopRoulette(); return; }
+        double t = elapsed();
 
-        // ---- la ruleta (vídeo)
-        int size = (int) (H * 0.62);
-        int wx = (W - size) / 2, wy = (int) (H * 0.44 - size / 2.0);
+        // ---- la ruleta (vídeo), pequeña y arriba al centro
         if (t < WHEEL_END) {
+            int size = (int) (H * WHEEL_SIZE);
+            int wx = (W - size) / 2, wy = (int) (H * WHEEL_CY - size / 2.0);
             int f = Math.min((int) (t * FPS), FRAMES - 2);
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
             gg.blit(wheelTex(), wx, wy, size, size, (float) ((f % COLS) * S), (float) ((f / COLS) * S), S, S, TEX_W, TEX_H);
-        } else if (!wheelReleased) {
-            wheelReleased = true;
-            mc.getTextureManager().release(wheelTex());
-        }
-
-        // ---- resultado: destello, sonido y mensaje
-        if (t >= MSG_T && !resultDone) {
-            resultDone = true;
-            snd("win", 1f, 1f);
-            snd("fanfare", 0.8f, 1f);
-        }
-        if (t >= MSG_T && t < msgOut) {
-            float flash = (float) (1 - (t - MSG_T) / 0.3);
-            if (flash > 0) gg.fill(0, 0, W, H, argb(flash * 0.45f, 1, 1, 1));
-            drawMessage(gg, mc.font, W, (int) (H * 0.86), t - MSG_T, Math.min(1.0, (msgOut - t) / 0.5), 4f, 1f);
         }
 
         // ---- ruleta 6: después de la animación, el capibara
-        if (roulette == 6 && t >= MSG_OUT_6) renderCapy(gg, mc, W, H, t - MSG_OUT_6);
+        if (roulette == 6 && t >= CAPY_T) renderCapy(gg, mc, W, H, t - CAPY_T);
     }
 
-    /** Mensaje centrado en (W/2, y). appear = segundos desde que aparece; fade 0..1; maxScale = tamaño máximo. */
-    private static void drawMessage(GuiGraphics gg, Font font, int W, int y, double appear, double fade, float maxScale, float shake) {
-        if (text.isEmpty() || fade <= 0.02) return;
-        int tw = Math.max(1, font.width(text));
-        float sc = Math.min(maxScale, (W * 0.9f) / tw) * easeOutBack(clamp(appear / 0.45, 0, 1));
-        if (sc <= 0.01f) return;
-        int a = (int) (clamp(fade, 0, 1) * 255);
-        if (a < 8) return;
-        gg.pose().pushPose();
-        gg.pose().translate(W / 2f, y, 0);
-        gg.pose().scale(sc, sc, 1f);
-        gg.fill(-tw / 2 - 8, -6, tw / 2 + 8, font.lineHeight + 4, (int) (a * 0.55) << 24);
-        gg.drawString(font, text, -tw / 2, 0, (a << 24) | color, true);
-        gg.pose().popPose();
-    }
-
-    // =========================================================== capibara
+    // =========================================================== capibara 3D
     private static void renderCapy(GuiGraphics gg, Minecraft mc, int W, int H, double c) {
-        if (!capyStarted) {
-            capyStarted = true;
-            mc.getTextureManager().getTexture(headTex());
-            songSnd = snd("capy_song", 1f, 1f);                     // la canción ya está recortada desde el segundo 40
-        }
         float fadeOut = (float) clamp((CAPY_DUR - c) / 1.2, 0, 1);
+        float cx = W / 2f, cy = (float) (H * CAPY_CY);
 
-        // fondo oscuro
-        gg.fill(0, 0, W, H, argb((float) (Math.min(1, c / 0.35) * 0.88) * fadeOut, 0, 0, 0));
-
-        // rayos 2D al principio de la animación
+        // rayos 2D al principio (solo en la zona central, sin tapar la pantalla)
         if (c < 2.0) lightning(gg, W, H, c);
-        double[] tt = {0.0, 0.55, 1.15, 1.6};
-        for (int i = 0; i < tt.length; i++) {
-            if (!thunderDone[i] && c >= tt[i]) { thunderDone[i] = true; snd("thunder", 1f, 0.9f + 0.1f * i); }
+
+        if (c < SLAM) return;
+        double p = c - SLAM;
+
+        // rayos de sol giratorios, pequeños, detrás del capibara
+        float ra = (float) Math.min(1, p / 0.4) * fadeOut;
+        float maxR = H * 0.34f;
+        sunburst(gg, (int) cx, (int) cy, (float) (p * 0.5), 18, maxR, argb(0.30f * ra, 1f, 0.15f, 0.1f));
+        sunburst(gg, (int) cx, (int) cy, (float) (-p * 0.3 + 0.1), 12, maxR * 0.8f, argb(0.14f * ra, 1f, 0.8f, 0.3f));
+
+        // temblor al aparecer
+        double amp = p < 1.4 ? 7 * Math.exp(-p * 3.5) : 0;
+        float sx = (float) (Math.sin(c * 97) * amp), sy = (float) (Math.cos(c * 83) * amp);
+
+        // tamaño: cae con rebote, luego late; al final se encoge
+        float base = (float) (H * CAPY_SIZE / (HEAD_ONLY ? 22.0 : 66.0));
+        float sc = (float) (1 + 2.2 * Math.exp(-8 * p) * Math.cos(9 * p));
+        if (p > 0.6) sc = (float) (1 + 0.04 * Math.sin(p * Math.PI * 2 * 2.2));
+        double e = clamp((c - (CAPY_DUR - 1.2)) / 1.2, 0, 1);
+        sc *= (float) (1 - e);
+        if (sc <= 0.02f) return;
+        sc *= base;
+
+        float yaw = (float) (22 * Math.sin(p * 1.6) * Math.min(1, p / 0.5));
+        float pitch = (float) (6 * Math.sin(p * 2.3));
+        float roll = (float) (3 * Math.sin(p * 1.1));
+        float anim = (float) p;
+
+        // efecto "glitch" estilo momento Revill: fantasmas rojo/cian desplazados
+        float off = p < 0.8 ? (float) (H * 0.02 * (1 - p / 0.8)) : (Math.sin(c * 40) > 0.96 ? H * 0.012f : 0f);
+        if (off > 0.5f) {
+            drawModel(gg, cx + sx + off, cy + sy, sc, yaw, pitch, roll, anim, 0x66FF3030, true);
+            drawModel(gg, cx + sx - off, cy + sy, sc, yaw, pitch, roll, anim, 0x6630FFFF, true);
         }
-
-        if (c >= SLAM) {
-            double p = c - SLAM;
-            if (!boomDone) { boomDone = true; snd("boom", 1.2f, 1f); }
-
-            // rayos de sol giratorios detrás de la cabeza
-            float ra = (float) Math.min(1, p / 0.4) * fadeOut;
-            float maxR = (float) Math.hypot(W, H) / 2f + 20f;
-            sunburst(gg, W / 2, (int) (H * 0.46), (float) (p * 0.5), 22, maxR, argb(0.55f * ra, 0.85f, 0.05f, 0.05f));
-            sunburst(gg, W / 2, (int) (H * 0.46), (float) (-p * 0.3 + 0.1), 14, maxR, argb(0.16f * ra, 1f, 0.8f, 0.2f));
-
-            // cabeza: cae con rebote, luego late y se balancea; al final se acerca y se desvanece
-            int hw = (int) Math.min(W * 0.6, H * 0.72 * HEAD_W / HEAD_H);
-            int hh = hw * HEAD_H / HEAD_W;
-            double amp = p < 1.4 ? 16 * Math.exp(-p * 3.5) : 0;
-            float sx = (float) (Math.sin(c * 97) * amp), sy = (float) (Math.cos(c * 83) * amp);
-            float sc = (float) (1 + 2.8 * Math.exp(-8 * p) * Math.cos(9 * p));
-            if (p > 0.6) {
-                sc = (float) (1 + 0.04 * Math.sin(p * Math.PI * 2 * 2.2) + 0.10 * (p / (CAPY_DUR - SLAM)));
-            }
-            double e = clamp((c - (CAPY_DUR - 1.4)) / 1.4, 0, 1);
-            sc *= (float) (1 + e * e * 1.5);
-            float rot = (float) (3.5 * Math.sin(p * 2.2) * Math.min(1, p / 0.5));
-            float a = (float) Math.min(1, p / 0.06) * fadeOut;
-            float cx = W / 2f + sx, cy = H * 0.46f + sy;
-
-            float off = p < 0.6 ? (float) (14 * (1 - p / 0.6)) : (Math.sin(c * 40) > 0.97 ? 8f : 0f);
-            if (off > 0.5f) {                                         // separación RGB (glitch)
-                drawHead(gg, cx + off, cy, hw, hh, sc, rot, 1f, 0.15f, 0.15f, 0.55f * a);
-                drawHead(gg, cx - off, cy, hw, hh, sc, rot, 0.15f, 1f, 1f, 0.55f * a);
-            }
-            drawHead(gg, cx, cy, hw, hh, sc, rot, 1f, 1f, 1f, a);
-
-            // el mensaje otra vez, debajo de la cabeza
-            gg.pose().pushPose();
-            gg.pose().translate(sx, sy, 0);
-            drawMessage(gg, mc.font, W, (int) (H * 0.9), 1.0, a, 3f, 1f);
-            gg.pose().popPose();
-
-            // destello blanco del golpe
-            float flash = (float) (1 - p / 0.5);
-            if (flash > 0) gg.fill(0, 0, W, H, argb(flash * 0.9f, 1, 1, 1));
-        }
+        // el tono rojizo del principio se aclara hasta el color real
+        float tint = (float) clamp(p / 1.0, 0, 1);
+        int col = argb(1f, 1f, 0.45f + 0.55f * tint, 0.45f + 0.55f * tint);
+        drawModel(gg, cx + sx, cy + sy, sc, yaw, pitch, roll, anim, col, false);
     }
 
-    private static void drawHead(GuiGraphics gg, float cx, float cy, int hw, int hh, float sc, float rotDeg,
-                                 float r, float g, float b, float a) {
-        if (a <= 0.01f) return;
-        gg.pose().pushPose();
-        gg.pose().translate(cx, cy, 0);
-        gg.pose().mulPose(Axis.ZP.rotationDegrees(rotDeg));
-        gg.pose().scale(sc, sc, 1f);
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        gg.setColor(r, g, b, a);
-        gg.blit(headTex(), -hw / 2, -hh / 2, hw, hh, 0f, 0f, HEAD_W, HEAD_H, HEAD_W, HEAD_H);
-        gg.setColor(1f, 1f, 1f, 1f);
-        gg.pose().popPose();
+    private static void drawModel(GuiGraphics gg, float cx, float cy, float scale, float yaw, float pitch, float roll,
+                                  float anim, int color, boolean translucent) {
+        if (model == null) model = new CapibaraFxModel();
+        model.pose(HEAD_ONLY, anim);
+        gg.flush();
+        RenderSystem.clear(256, Minecraft.ON_OSX);                   // limpia la profundidad: el modelo va por delante del HUD
+        RenderSystem.enableDepthTest();
+        PoseStack ps = gg.pose();
+        ps.pushPose();
+        ps.translate(cx, cy, 100f);
+        ps.scale(scale, scale, scale);
+        ps.mulPose(Axis.ZP.rotationDegrees(roll));
+        ps.mulPose(Axis.XP.rotationDegrees(pitch));
+        ps.mulPose(Axis.YP.rotationDegrees(180f + yaw));             // de frente a la cámara
+        ps.translate(0f, HEAD_ONLY ? 48f : 16f, HEAD_ONLY ? 6f : 0f); // centra la cabeza (o el cuerpo) en el origen
+        Lighting.setupForEntityInInventory();
+        VertexConsumer vc = gg.bufferSource().getBuffer(translucent
+                ? RenderType.entityTranslucent(CapibaraFxModel.TEX)
+                : RenderType.entityCutoutNoCull(CapibaraFxModel.TEX));
+        model.render(ps, vc, color);
+        gg.flush();
+        Lighting.setupFor3DItems();
+        ps.popPose();
+        RenderSystem.disableDepthTest();
     }
 
     // =========================================================== rayos 2D
@@ -280,17 +285,16 @@ public final class ClientFx {
             Random r = new Random(k * 7919L + 13);
             int bolts = 1 + r.nextInt(3);
             for (int i = 0; i < bolts; i++) {
-                float x0 = W * (0.08f + 0.84f * r.nextFloat());
-                float x1 = x0 + (r.nextFloat() - 0.5f) * W * 0.25f;
-                float y1 = H * (0.55f + 0.45f * r.nextFloat());
+                float x0 = W * (0.30f + 0.40f * r.nextFloat());
+                float x1 = x0 + (r.nextFloat() - 0.5f) * W * 0.12f;
+                float y1 = H * (0.30f + 0.28f * r.nextFloat());
                 bolt(gg, x0, -5, x1, y1, r, true);
             }
-            gg.fill(0, 0, W, H, argb(0.22f * (float) (1 - phase), 0.75f, 0.85f, 1f));
         }
     }
 
     private static void bolt(GuiGraphics gg, float x0, float y0, float x1, float y1, Random r, boolean branch) {
-        int n = 14;
+        int n = 12;
         float[] xs = new float[n + 1], ys = new float[n + 1];
         float span = (float) Math.hypot(x1 - x0, y1 - y0);
         for (int i = 0; i <= n; i++) {
@@ -300,12 +304,12 @@ public final class ClientFx {
             ys[i] = y0 + (y1 - y0) * f;
         }
         for (int i = 0; i < n; i++) {
-            seg(gg, xs[i], ys[i], xs[i + 1], ys[i + 1], 14, 0x335577FF);
-            seg(gg, xs[i], ys[i], xs[i + 1], ys[i + 1], 6, 0x77AACCFF);
+            seg(gg, xs[i], ys[i], xs[i + 1], ys[i + 1], 8, 0x335577FF);
+            seg(gg, xs[i], ys[i], xs[i + 1], ys[i + 1], 4, 0x77AACCFF);
             seg(gg, xs[i], ys[i], xs[i + 1], ys[i + 1], 2, 0xFFFFFFFF);
         }
         if (branch) {
-            int m = 5 + r.nextInt(4);
+            int m = 4 + r.nextInt(4);
             bolt(gg, xs[m], ys[m], xs[m] + (r.nextFloat() - 0.5f) * span * 0.5f, ys[m] + span * 0.3f, r, false);
         }
     }
@@ -322,7 +326,7 @@ public final class ClientFx {
 
     /** Rayos en abanico (cuñas hechas con rectángulos que se ensanchan con la distancia). */
     private static void sunburst(GuiGraphics gg, int cx, int cy, float rot, int rays, float maxR, int col) {
-        int slices = 14;
+        int slices = 12;
         double half = Math.PI / rays * 0.55;
         for (int k = 0; k < rays; k++) {
             gg.pose().pushPose();
@@ -349,15 +353,7 @@ public final class ClientFx {
         }
         if (!timerOn) return;
         double el = (now - timerStartNs) / 1e9;
-        int s;
-        if (timerUp) {
-            s = (int) el;
-        } else {
-            double rem = timerTotal - el;
-            if (rem <= 0) { timerOn = false; timerFinished = true; finishedNs = now; snd("beep_end", 1f, 1f); return; }
-            s = (int) Math.ceil(rem);
-        }
-        if (!timerUp && s <= 5 && s != lastBeep) { lastBeep = s; snd("beep", 1f, s == 1 ? 1.5f : 1f); }
+        int s = timerUp ? (int) el : (int) Math.ceil(Math.max(0, timerTotal - el));
         String txt = s >= 3600 ? String.format("%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
                                : String.format("%02d:%02d", s / 60, s % 60);
         int col = 0xFFFFFFFF;

@@ -109,7 +109,7 @@ public class RoulettePanelScreen extends Screen {
         gg.fill(left, top, left + PW, top + PH, 0xEE2B2B2B);
         gg.drawCenteredString(font, "RULETAS", left + PW / 2, top + 10, 0xFFFFAA00);
 
-        gg.drawString(font, "Mensaje y color", left + 20, top + 60, 0xFFAAAAAA, false);
+        gg.drawString(font, "Mensaje (sale en el chat) y color", left + 20, top + 60, 0xFFAAAAAA, false);
         gg.drawString(font, "Comandos al terminar (uno por casilla, sin /). {mensaje} y {jugador} se reemplazan.",
                 left + 20, top + 138, 0xFFAAAAAA, false);
 
