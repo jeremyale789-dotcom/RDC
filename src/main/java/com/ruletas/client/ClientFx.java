@@ -125,6 +125,8 @@ public final class ClientFx {
     }
 
     // =========================================================== render principal
+    public static boolean needsRender() { return active || timerOn || timerFinished; }
+
     public static void render(GuiGraphics gg) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return;
