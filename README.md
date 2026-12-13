@@ -14,7 +14,7 @@ En los comandos del panel puedes usar `{mensaje}` y `{jugador}`; por ejemplo `ti
 Se ejecutan con los permisos de quien lanzó la ruleta, en el momento en que aparece el mensaje (7,7 s).
 
 ## Línea de tiempo
-La ruleta (9 s) aparece pequeña arriba en el centro, con el audio de cada video sincronizado. A los 7,7 s suena la campanilla y el **mensaje sale en el chat** (con su color) y se ejecutan los comandos.
+La ruleta (9 s) ocupa casi toda la pantalla (es lo único que puede), con un sonido propio por ruleta (`tools/spinsynth.py`): swoosh de entrada, un "toc" por cada clavija que pasa, golpe al parar y N campanitas al revelar el número N. A los 7,7 s suena la campanilla y el **mensaje sale en el chat** (con su color) y se ejecutan los comandos.
 Ruletas 1-5 terminan a los 9,3 s. Ruleta 6: a los 9,4 s empieza el capibara 3D (18 s): rayos 2D en el centro, cabeza que aparece con rebote y efecto glitch rojo/cian, rayos de fondo pequeños y la canción desde el segundo 40.
 El modelo es tu CapibaraModel (`CapibaraFxModel.java`); `HEAD_ONLY = false` en `ClientFx.java` lo muestra entero. Tamaños, posiciones y tiempos están al inicio de `ClientFx.java`.
 Los sonidos se reproducen desde el tick del cliente, así que suenan aunque el dibujo falle.

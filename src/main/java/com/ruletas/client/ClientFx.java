@@ -35,8 +35,8 @@ public final class ClientFx {
     private static final double SLAM = 1.7;           // segundo (dentro del capibara) en que aparece la cabeza
 
     // ---- tamaño y posición (fracción de la altura de la pantalla)
-    private static final double WHEEL_SIZE = 0.40, WHEEL_CY = 0.27;
-    private static final double CAPY_SIZE = 0.42, CAPY_CY = 0.42;
+    private static final double WHEEL_SIZE = 0.92, WHEEL_CY = 0.50;   // la ruleta es lo único que puede ocupar casi toda la pantalla
+    private static final double CAPY_SIZE = 0.55, CAPY_CY = 0.45;
     private static final boolean HEAD_ONLY = true;    // false = capibara entero
 
     // ---- estado de la ruleta
@@ -47,6 +47,7 @@ public final class ClientFx {
     private static SoundInstance spinSnd, songSnd;
     private static final boolean[] thunderDone = new boolean[4];
     private static CapibaraFxModel model;
+    private static boolean modelLogged;
 
     // ---- estado del cronómetro
     private static boolean timerOn, timerUp, timerFinished;
@@ -80,8 +81,7 @@ public final class ClientFx {
         mc.getTextureManager().getTexture(wheelTex());               // carga la textura antes de arrancar el reloj
         startNs = System.nanoTime();
         active = true;
-        snd("whoosh", 0.9f, 1f);
-        spinSnd = snd("spin" + roulette, 1f, 1f);                    // el audio original del vídeo (tics sincronizados)
+        spinSnd = snd("spin" + roulette, 1f, 1f);                    // sonido propio de cada ruleta (tocs al pasar cada clavija, golpe de parada, campanitas)
     }
 
     private static void startTimer(int secs, boolean up) {
@@ -216,16 +216,16 @@ public final class ClientFx {
 
         // rayos de sol giratorios, pequeños, detrás del capibara
         float ra = (float) Math.min(1, p / 0.4) * fadeOut;
-        float maxR = H * 0.34f;
-        sunburst(gg, (int) cx, (int) cy, (float) (p * 0.5), 18, maxR, argb(0.30f * ra, 1f, 0.15f, 0.1f));
-        sunburst(gg, (int) cx, (int) cy, (float) (-p * 0.3 + 0.1), 12, maxR * 0.8f, argb(0.14f * ra, 1f, 0.8f, 0.3f));
+        float maxR = H * 0.28f;
+        sunburst(gg, (int) cx, (int) cy, (float) (p * 0.5), 18, maxR, argb(0.22f * ra, 1f, 0.15f, 0.1f));
+        sunburst(gg, (int) cx, (int) cy, (float) (-p * 0.3 + 0.1), 12, maxR * 0.8f, argb(0.10f * ra, 1f, 0.8f, 0.3f));
 
         // temblor al aparecer
         double amp = p < 1.4 ? 7 * Math.exp(-p * 3.5) : 0;
         float sx = (float) (Math.sin(c * 97) * amp), sy = (float) (Math.cos(c * 83) * amp);
 
         // tamaño: cae con rebote, luego late; al final se encoge
-        float base = (float) (H * CAPY_SIZE / (HEAD_ONLY ? 22.0 : 66.0));
+        float base = (float) (H * CAPY_SIZE / (HEAD_ONLY ? 22.0 / 16.0 : 66.0 / 16.0));   // las piezas del modelo van en 1/16 de bloque
         float sc = (float) (1 + 2.2 * Math.exp(-8 * p) * Math.cos(9 * p));
         if (p > 0.6) sc = (float) (1 + 0.04 * Math.sin(p * Math.PI * 2 * 2.2));
         double e = clamp((c - (CAPY_DUR - 1.2)) / 1.2, 0, 1);
@@ -252,7 +252,14 @@ public final class ClientFx {
 
     private static void drawModel(GuiGraphics gg, float cx, float cy, float scale, float yaw, float pitch, float roll,
                                   float anim, int color, boolean translucent) {
-        if (model == null) model = new CapibaraFxModel();
+        if (model == null) {
+            model = new CapibaraFxModel();
+            com.mojang.logging.LogUtils.getLogger().info("[ruletas] Modelo del capibara creado.");
+        }
+        if (!modelLogged) {
+            modelLogged = true;
+            com.mojang.logging.LogUtils.getLogger().info("[ruletas] Dibujando capibara: x={} y={} escala={}", cx, cy, scale);
+        }
         model.pose(HEAD_ONLY, anim);
         gg.flush();
         RenderSystem.clear(256, Minecraft.ON_OSX);                   // limpia la profundidad: el modelo va por delante del HUD
@@ -264,7 +271,7 @@ public final class ClientFx {
         ps.mulPose(Axis.ZP.rotationDegrees(roll));
         ps.mulPose(Axis.XP.rotationDegrees(pitch));
         ps.mulPose(Axis.YP.rotationDegrees(180f + yaw));             // de frente a la cámara
-        ps.translate(0f, HEAD_ONLY ? 48f : 16f, HEAD_ONLY ? 6f : 0f); // centra la cabeza (o el cuerpo) en el origen
+        ps.translate(0f, HEAD_ONLY ? 3f : 1f, HEAD_ONLY ? 0.375f : 0f); // centra la cabeza (o el cuerpo) en el origen
         Lighting.setupForEntityInInventory();
         VertexConsumer vc = gg.bufferSource().getBuffer(translucent
                 ? RenderType.entityTranslucent(CapibaraFxModel.TEX)
