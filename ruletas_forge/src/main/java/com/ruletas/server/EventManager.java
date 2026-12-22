@@ -1,0 +1,526 @@
+package com.ruletas.server;
+
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.ruletas.RuletasMod;
+import com.ruletas.net.FxPacket;
+import com.ruletas.net.ModNet;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import org.joml.Vector3f;
+
+import java.util.*;
+
+/**
+ * Eventos especiales. SOLO se pueden activar desde la ruleta 6 (RuletaServer pone {@link #authorized} mientras
+ * ejecuta los comandos de esa ruleta):
+ *   /evento sacrificio <jugador>  - 30 s: el jugador queda inmóvil lanzando rayos por los ojos y muere al final
+ *   /evento meteoritos            - 10 min: todos van a una zona a 1000-2000 bloques de la cama de un jugador, con barrera y meteoritos
+ *   /evento parar                 - (operadores) cancela el evento en curso
+ */
+@Mod.EventBusSubscriber(modid = RuletasMod.ID)
+public final class EventManager {
+    static boolean authorized;
+
+    // ---- ajustes
+    private static final int SAC_TICKS = 600;               // 30 s
+    private static final int MET_TICKS = 12000;             // 10 min
+    private static final double BORDER_SIZE = 1000;         // diámetro de la zona/barrera (1000 bloques)
+    private static final double MIN_DIST = 1000, MAX_DIST = 2000;   // distancia de la zona a la cama de un jugador
+    private static final double LOBBY_X = 0, LOBBY_Z = 0, LOBBY_MARGIN = 500;   // la zona nunca queda a menos de 500 bloques del lobby (0,0)
+    private static final double SHOCK_R = 130;              // alcance de la onda expansiva
+
+    // ---- sacrificio
+    private static int sacTick = -1;
+    private static UUID sacId;
+    private static Vec3 sacPos;
+
+    // ---- meteoritos
+    private record Saved(ResourceKey<Level> dim, double x, double y, double z, float yaw, float pitch) {}
+    private static final class Meteor {
+        Vec3 pos, vel;
+        final List<FallingBlockEntity> parts = new ArrayList<>();
+        final List<Vec3> offs = new ArrayList<>();
+    }
+    private static int metTick = -1;
+    private static double destX, destZ;
+    private static final Map<UUID, Saved> SAVED = new HashMap<>();
+    private static final List<Meteor> METEORS = new ArrayList<>();
+    private static double oldCx, oldCz, oldSize;
+
+    private EventManager() {}
+
+    // =========================================================== comandos
+    @SubscribeEvent
+    public static void onCommands(RegisterCommandsEvent e) {
+        e.getDispatcher().register(Commands.literal("evento")
+                .requires(s -> s.hasPermission(2))
+                .then(Commands.literal("sacrificio")
+                        .then(Commands.argument("jugador", EntityArgument.player()).executes(c -> {
+                            if (!authorized) return denied(c.getSource());
+                            return startSacrifice(c.getSource(), EntityArgument.getPlayer(c, "jugador"));
+                        })))
+                .then(Commands.literal("meteoritos").executes(c -> {
+                    if (!authorized) return denied(c.getSource());
+                    return startMeteors(c.getSource());
+                }))
+                .then(Commands.literal("parar").executes(c -> {
+                    stopAll(c.getSource().getServer());
+                    return 1;
+                })));
+    }
+
+    private static int denied(CommandSourceStack s) {
+        s.sendFailure(Component.literal("Este evento solo se puede activar con la ruleta 6."));
+        return 0;
+    }
+
+    private static void say(MinecraftServer server, String msg) {
+        server.getPlayerList().broadcastSystemMessage(Component.literal(msg), false);
+    }
+
+    // =========================================================== sacrificio
+    private static int startSacrifice(CommandSourceStack src, ServerPlayer target) {
+        MinecraftServer server = src.getServer();
+        if (sacTick >= 0 || metTick >= 0) { src.sendFailure(Component.literal("Ya hay un evento en curso.")); return 0; }
+        sacTick = 0;
+        sacId = target.getUUID();
+        sacPos = target.position();
+        ModNet.sendToAll(new FxPacket(5, 0, 0, sacId.toString()));
+        say(server, "§c§l" + target.getGameProfile().getName() + " se sacrificará para salvar el mundo...");
+
+        target.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, SAC_TICKS + 40, 255, false, false, false));
+        target.setInvulnerable(true);
+
+        // los demás jugadores se colocan en círculo alrededor, mirándolo
+        ServerLevel lvl = target.serverLevel();
+        List<ServerPlayer> others = new ArrayList<>();
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) if (p != target) others.add(p);
+        for (int i = 0; i < others.size(); i++) {
+            double a = Math.PI * 2 * i / Math.max(1, others.size());
+            double x = sacPos.x + Math.cos(a) * 10, z = sacPos.z + Math.sin(a) * 10;
+            int y = lvl.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) Math.floor(x), (int) Math.floor(z));
+            float yaw = (float) Math.toDegrees(Math.atan2(-(sacPos.x - x), sacPos.z - z));
+            others.get(i).teleportTo(lvl, x, y, z, yaw, 0f);
+        }
+        return 1;
+    }
+
+    private static void tickSacrifice(MinecraftServer server) {
+        if (sacTick < 0) return;
+        ServerPlayer t = server.getPlayerList().getPlayer(sacId);
+        if (t == null) { endSacrifice(server, null, false); return; }
+        ServerLevel lvl = t.serverLevel();
+        int k = sacTick++;
+
+        // inmóvil
+        if (t.position().distanceToSqr(sacPos) > 1.0) t.connection.teleport(sacPos.x, sacPos.y, sacPos.z, t.getYRot(), t.getXRot());
+
+        // carga de energía
+        if (k < 60) lvl.sendParticles(ParticleTypes.END_ROD, sacPos.x, sacPos.y + 1.0, sacPos.z, 6, 1.2, 1.2, 1.2, 0.06);
+
+        // rayos por los ojos, hacia el cielo (de 2,0 s a 27,5 s)
+        if (k >= 40 && k <= 550) {
+            double yawR = Math.toRadians(t.getYRot());
+            double rx = Math.cos(yawR) * 0.14, rz = Math.sin(yawR) * 0.14;
+            double ey = sacPos.y + 1.62 + 0.2;          // flota un poco
+            DustParticleOptions red = new DustParticleOptions(new Vector3f(1f, 0.05f, 0.05f), 2.2f);
+            DustParticleOptions core = new DustParticleOptions(new Vector3f(1f, 0.85f, 0.85f), 1.2f);
+            for (int side = -1; side <= 1; side += 2) {
+                double bx = sacPos.x + rx * side, bz = sacPos.z + rz * side;
+                for (double h = 0; h < 70; h += 1.3) {
+                    forced(lvl, red, bx, ey + h, bz, 1, 0.06, 0.0);
+                    if (((int) (h * 10) % 2) == 0) forced(lvl, core, bx, ey + h, bz, 1, 0.02, 0.0);
+                }
+                forced(lvl, ParticleTypes.FLAME, bx, ey, bz, 3, 0.15, 0.02);
+            }
+            if (k % 4 == 0) forced(lvl, ParticleTypes.ELECTRIC_SPARK, sacPos.x, sacPos.y + 1.2, sacPos.z, 8, 1.0, 0.3);
+        }
+
+        if (k >= SAC_TICKS) endSacrifice(server, t, true);
+    }
+
+    private static void endSacrifice(MinecraftServer server, ServerPlayer t, boolean kill) {
+        ModNet.sendToAll(new FxPacket(6, 0, 0, ""));
+        if (t != null) {
+            t.setInvulnerable(false);
+            t.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
+            if (kill) {
+                t.hurt(t.damageSources().genericKill(), Float.MAX_VALUE);
+                say(server, "§6§l" + t.getGameProfile().getName() + " se sacrificó para salvar el mundo.");
+            }
+        }
+        sacTick = -1;
+        sacId = null;
+    }
+
+    // =========================================================== meteoritos
+    /** Distancia del punto del cuadrado de la zona más cercano al lobby. */
+    private static double zoneDistToLobby(double cx, double cz) {
+        double h = BORDER_SIZE / 2;
+        double px = Math.max(cx - h, Math.min(LOBBY_X, cx + h)), pz = Math.max(cz - h, Math.min(LOBBY_Z, cz + h));
+        return Math.hypot(px - LOBBY_X, pz - LOBBY_Z);
+    }
+
+    private static int startMeteors(CommandSourceStack src) {
+        MinecraftServer server = src.getServer();
+        if (sacTick >= 0 || metTick >= 0) { src.sendFailure(Component.literal("Ya hay un evento en curso.")); return 0; }
+        List<ServerPlayer> players = new ArrayList<>(server.getPlayerList().getPlayers());
+        if (players.isEmpty()) return 0;
+        ServerLevel over = server.overworld();
+        Random rnd = RandomSourceHolder.rnd;
+        rnd.setSeed(System.nanoTime());
+
+        // cama de un jugador al azar (si no tiene, el spawn del mundo)
+        ServerPlayer ref = players.get(rnd.nextInt(players.size()));
+        BlockPos bed = ref.getRespawnPosition();
+        if (bed == null) bed = over.getSharedSpawnPos();
+
+        // destino: entre 1000 y 2000 bloques de esa cama, con toda la zona lejos del lobby, y sobre tierra firme
+        double dx = Double.NaN, dz = Double.NaN, lastOk = 0;
+        double fx = Double.NaN, fz = Double.NaN;
+        for (int attempt = 0; attempt < 80; attempt++) {
+            double ang = rnd.nextDouble() * Math.PI * 2, dist = MIN_DIST + rnd.nextDouble() * (MAX_DIST - MIN_DIST);
+            double cx = Math.floor(bed.getX() + Math.cos(ang) * dist) + 0.5, cz = Math.floor(bed.getZ() + Math.sin(ang) * dist) + 0.5;
+            if (zoneDistToLobby(cx, cz) < LOBBY_MARGIN) continue;
+            fx = cx; fz = cz;                                                   // válido aunque sea agua (por si no hay otro)
+            int y = over.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) cx, (int) cz);
+            BlockState below = over.getBlockState(new BlockPos((int) cx, y - 1, (int) cz));
+            if (below.getFluidState().isEmpty() && !below.isAir()) { dx = cx; dz = cz; break; }
+        }
+        if (Double.isNaN(dx)) {
+            if (!Double.isNaN(fx)) { dx = fx; dz = fz; }
+            else {                                                              // cama pegada al lobby: la zona se pone lejos, en dirección contraria
+                double ang = (bed.getX() == 0 && bed.getZ() == 0) ? rnd.nextDouble() * Math.PI * 2 : Math.atan2(bed.getZ() - LOBBY_Z, bed.getX() - LOBBY_X);
+                double far = BORDER_SIZE / 2 + LOBBY_MARGIN + 100;
+                dx = Math.floor(LOBBY_X + Math.cos(ang) * far) + 0.5; dz = Math.floor(LOBBY_Z + Math.sin(ang) * far) + 0.5;
+            }
+        }
+        destX = dx; destZ = dz;
+
+        // guarda dónde estaba cada jugador y los lleva al centro de la zona
+        SAVED.clear();
+        for (ServerPlayer p : players) {
+            SAVED.put(p.getUUID(), new Saved(p.level().dimension(), p.getX(), p.getY(), p.getZ(), p.getYRot(), p.getXRot()));
+            double ox = destX + (rnd.nextDouble() - 0.5) * 12, oz = destZ + (rnd.nextDouble() - 0.5) * 12;
+            int oy = over.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) ox, (int) oz);
+            p.teleportTo(over, ox, oy, oz, p.getYRot(), 0f);
+        }
+
+        // barrera: el borde del mundo
+        WorldBorder b = over.getWorldBorder();
+        oldCx = b.getCenterX(); oldCz = b.getCenterZ(); oldSize = b.getSize();
+        b.setCenter(destX, destZ);
+        b.setSize(BORDER_SIZE);
+
+        over.setWeatherParameters(0, MET_TICKS + 200, true, true);
+        metTick = 0;
+        say(server, "§4§lLLUVIA DE METEORITOS§r§c: sobrevivan 10 minutos. No hay escapatoria.");
+        return 1;
+    }
+
+    private static void tickMeteors(MinecraftServer server) {
+        if (metTick < 0) return;
+        ServerLevel lvl = server.overworld();
+        Random rnd = RandomSourceHolder.rnd;
+        int k = metTick++;
+        double progress = k / (double) MET_TICKS;
+
+        // aparecen meteoritos (enormes, así que no tan seguido): cada 6 s al principio, cada 3 s al final
+        int period = (int) (120 - 60 * progress);
+        if (k > 60 && k % Math.max(40, period) == 0) {
+            int count = progress > 0.7 ? 2 : 1;
+            List<ServerPlayer> ps = lvl.players();
+            for (int i = 0; i < count; i++) {
+                double tx, tz;
+                if (!ps.isEmpty() && rnd.nextDouble() < 0.6) {           // cerca de un jugador
+                    ServerPlayer p = ps.get(rnd.nextInt(ps.size()));
+                    tx = p.getX() + (rnd.nextDouble() - 0.5) * 160; tz = p.getZ() + (rnd.nextDouble() - 0.5) * 160;
+                } else {                                                   // en cualquier parte de los 1000 bloques
+                    tx = destX + (rnd.nextDouble() - 0.5) * BORDER_SIZE * 0.95; tz = destZ + (rnd.nextDouble() - 0.5) * BORDER_SIZE * 0.95;
+                }
+                BlockPos tp = new BlockPos((int) tx, 64, (int) tz);
+                if (lvl.hasChunkAt(tp)) {
+                    double ty = lvl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) tx, (int) tz);
+                    spawnMeteor(lvl, new Vec3(tx, ty, tz), rnd);
+                } else {
+                    impact(lvl, new Vec3(tx, lvl.getSeaLevel(), tz), rnd, false);   // zona lejana: se ve y se siente la explosión
+                }
+            }
+        }
+
+        // mueve los meteoritos
+        Iterator<Meteor> it = METEORS.iterator();
+        while (it.hasNext()) {
+            Meteor m = it.next();
+            Vec3 next = m.pos.add(m.vel);
+            FallingBlockEntity first = m.parts.get(0);
+            BlockHitResult hit = lvl.clip(new ClipContext(m.pos, next.add(m.vel.normalize().scale(3.5)),
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, first));
+            if (hit.getType() != HitResult.Type.MISS || next.y < lvl.getMinBuildHeight()) {
+                impact(lvl, hit.getType() != HitResult.Type.MISS ? hit.getLocation() : next, rnd, true);
+                for (FallingBlockEntity f : m.parts) f.discard();
+                it.remove();
+                continue;
+            }
+            m.pos = next;
+            for (int i = 0; i < m.parts.size(); i++) {
+                Vec3 o = m.offs.get(i);
+                m.parts.get(i).setPos(next.x + o.x, next.y + o.y, next.z + o.z);
+            }
+            trail(lvl, next, m.vel);
+            if (k % 8 == 0) lvl.playSound(null, next.x, next.y, next.z, SoundEvents.FIRECHARGE_USE, SoundSource.AMBIENT, 8f, 0.5f);
+        }
+
+        tickNukes(rnd);
+
+        // barrera: quien reaparece fuera de la zona vuelve a entrar
+        if (k % 40 == 0) {
+            for (ServerPlayer p : lvl.getServer().getPlayerList().getPlayers()) {
+                if (!p.isAlive()) continue;
+                if (p.level() != lvl || Math.abs(p.getX() - destX) > BORDER_SIZE / 2 + 3 || Math.abs(p.getZ() - destZ) > BORDER_SIZE / 2 + 3) {
+                    int ox = (int) (destX + (rnd.nextDouble() - 0.5) * 12), oz = (int) (destZ + (rnd.nextDouble() - 0.5) * 12);
+                    p.teleportTo(lvl, ox + 0.5, lvl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, ox, oz), oz + 0.5, p.getYRot(), 0f);
+                }
+            }
+        }
+
+        // tiempo restante en la barra de acción
+        if (k % 20 == 0) {
+            int left = (MET_TICKS - k) / 20;
+            Component c = Component.literal(String.format("§cMeteoritos: quedan %02d:%02d", left / 60, left % 60));
+            for (ServerPlayer p : lvl.getServer().getPlayerList().getPlayers()) p.displayClientMessage(c, true);
+        }
+        if (k >= MET_TICKS) endMeteors(server, true);
+    }
+
+    private static void spawnMeteor(ServerLevel lvl, Vec3 target, Random rnd) {
+        Vec3 vel = new Vec3((rnd.nextDouble() - 0.5) * 1.6, -(2.0 + rnd.nextDouble() * 0.8), (rnd.nextDouble() - 0.5) * 1.6);
+        Vec3 start = target.subtract(vel.scale(60));
+        BlockPos sp = BlockPos.containing(start);
+        if (!lvl.hasChunkAt(sp)) { impact(lvl, target, rnd, true); return; }
+        Meteor m = new Meteor();
+        m.pos = start; m.vel = vel;
+        int[][] cluster = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+        for (int[] o : cluster) {
+            BlockState st = (o[0] == 0 && o[1] == 0 && o[2] == 0) || rnd.nextBoolean()
+                    ? Blocks.MAGMA_BLOCK.defaultBlockState() : Blocks.NETHERRACK.defaultBlockState();
+            FallingBlockEntity fb = FallingBlockEntity.fall(lvl, sp.offset(o[0], o[1], o[2]), st);
+            fb.dropItem = false;
+            fb.setNoGravity(true);
+            fb.setDeltaMovement(Vec3.ZERO);
+            m.parts.add(fb);
+            m.offs.add(new Vec3(o[0], o[1], o[2]));
+        }
+        METEORS.add(m);
+    }
+
+    /** Bola de fuego con cola naranja: cabeza brillante y un rastro de ~30 bloques que se oscurece hacia atrás. */
+    private static void trail(ServerLevel lvl, Vec3 head, Vec3 vel) {
+        Vec3 back = vel.normalize().scale(-1);
+        forced3(lvl, ParticleTypes.FLAME, head.x, head.y + 1, head.z, 30, 1.6, 1.6, 1.6, 0.03);
+        forced3(lvl, ParticleTypes.LAVA, head.x, head.y + 1, head.z, 6, 1.4, 1.4, 1.4, 0.0);
+        forced3(lvl, new DustParticleOptions(new Vector3f(1f, 0.92f, 0.4f), 4f), head.x, head.y + 1, head.z, 10, 1.2, 1.2, 1.2, 0.0);
+        for (int i = 1; i <= 9; i++) {
+            Vec3 p = head.add(back.scale(i * 3.2));
+            float f = i / 9f;
+            double sp = 0.9 + 0.12 * i;
+            forced3(lvl, new DustParticleOptions(new Vector3f(1f, 0.55f - 0.35f * f, 0.02f), 3.4f - 1.4f * f), p.x, p.y + 1, p.z, 8, sp, sp, sp, 0.0);
+            if (i % 2 == 0) forced3(lvl, ParticleTypes.FLAME, p.x, p.y + 1, p.z, 3, 0.6, 0.6, 0.6, 0.01);
+            if (i >= 4) forced3(lvl, ParticleTypes.LARGE_SMOKE, p.x, p.y + 1, p.z, 2, 1.2, 1.2, 1.2, 0.0);
+        }
+    }
+
+    // ---- impacto tipo bomba nuclear: destello, cráter enorme, onda expansiva que daña toda el área y hongo de humo
+    private static final class Nuke {
+        ServerLevel lvl; Vec3 at; BlockPos c; int radius; int age; boolean carve;
+        final Set<UUID> hit = new HashSet<>();
+    }
+    private static final List<Nuke> NUKES = new ArrayList<>();
+
+    private static void impact(ServerLevel lvl, Vec3 at, Random rnd, boolean carve) {
+        if (NUKES.size() >= 6) return;
+        Nuke n = new Nuke();
+        n.lvl = lvl; n.at = at; n.c = BlockPos.containing(at); n.radius = 18 + rnd.nextInt(7); n.carve = carve;
+        forced3(lvl, ParticleTypes.FLASH, at.x, at.y + 2, at.z, 1, 0, 0, 0, 0);
+        forced3(lvl, ParticleTypes.EXPLOSION_EMITTER, at.x, at.y + 2, at.z, 6, 6, 3, 6, 0);
+        lvl.explode(null, at.x, at.y + 1, at.z, 14f, false, Level.ExplosionInteraction.NONE);   // daño y sonido; el cráter se cava aparte
+        lvl.playSound(null, at.x, at.y, at.z, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.WEATHER, 14f, 0.45f);
+        NUKES.add(n);
+    }
+
+    private static void tickNukes(Random rnd) {
+        Iterator<Nuke> it = NUKES.iterator();
+        while (it.hasNext()) {
+            Nuke n = it.next();
+            int age = n.age++;
+            if (n.carve && age < 8) carve(n, age);
+            if (n.carve && age == 8) scorch(n, rnd);
+            if (age <= 50) shock(n, age);
+            if (age < 150) mushroom(n, age);
+            if (age >= 150) it.remove();
+        }
+    }
+
+    /** Cava el cráter por capas (de dentro hacia fuera) en 8 ticks para no congelar el servidor. Sin drops. */
+    private static void carve(Nuke n, int step) {
+        ServerLevel lvl = n.lvl;
+        int R = n.radius;
+        double lo = R * step / 8.0, hi = R * (step + 1) / 8.0;
+        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+        int cy = n.c.getY() + (int) (R * 0.2);
+        for (int dx = -R; dx <= R; dx++) for (int dy = -R; dy <= R; dy++) for (int dz = -R; dz <= R; dz++) {
+            double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < lo || d >= hi || d > R) continue;
+            mp.set(n.c.getX() + dx, cy + dy, n.c.getZ() + dz);
+            if (!lvl.hasChunkAt(mp)) continue;
+            BlockState st = lvl.getBlockState(mp);
+            if (st.isAir() || st.is(Blocks.BEDROCK)) continue;
+            BlockState put = Blocks.AIR.defaultBlockState();
+            if (d >= R - 1.5 && dy < 0) {                           // forro del cráter: magma y obsidiana
+                double r = (dx * 31 + dz * 17 + dy * 7) & 7;
+                put = r < 3 ? Blocks.MAGMA_BLOCK.defaultBlockState() : (r < 5 ? Blocks.OBSIDIAN.defaultBlockState() : st);
+            }
+            lvl.setBlock(mp, put, 2 | 16);
+        }
+    }
+
+    private static void scorch(Nuke n, Random rnd) {
+        ServerLevel lvl = n.lvl;
+        for (int i = 0; i < 90; i++) {
+            double a = rnd.nextDouble() * Math.PI * 2, r = n.radius * 0.6 + rnd.nextDouble() * (n.radius + 14);
+            int x = (int) (n.at.x + Math.cos(a) * r), z = (int) (n.at.z + Math.sin(a) * r);
+            BlockPos probe = new BlockPos(x, n.c.getY(), z);
+            if (!lvl.hasChunkAt(probe)) continue;
+            int y = lvl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+            BlockPos fp = new BlockPos(x, y, z);
+            if (lvl.getBlockState(fp).isAir() && !lvl.getBlockState(fp.below()).isAir() && lvl.getBlockState(fp.below()).getFluidState().isEmpty())
+                lvl.setBlock(fp, Blocks.FIRE.defaultBlockState(), 3);
+        }
+    }
+
+    /** Onda expansiva: un anillo que crece 2,6 bloques/tick hasta 130 bloques y daña, empuja y quema lo que alcanza. */
+    private static void shock(Nuke n, int age) {
+        ServerLevel lvl = n.lvl;
+        double r = age * 2.6;
+        if (r <= 0) return;
+        AABB box = new AABB(n.at.x - r - 4, n.at.y - 60, n.at.z - r - 4, n.at.x + r + 4, n.at.y + 100, n.at.z + r + 4);
+        for (LivingEntity e : lvl.getEntitiesOfClass(LivingEntity.class, box)) {
+            if (n.hit.contains(e.getUUID())) continue;
+            double dist = e.position().distanceTo(n.at);
+            if (dist > r || dist > SHOCK_R) continue;
+            n.hit.add(e.getUUID());
+            float dmg = (float) (40 * Math.pow(1 - dist / SHOCK_R, 1.4) + 3);
+            e.hurt(lvl.damageSources().explosion(null, null), dmg);
+            Vec3 dir = e.position().subtract(n.at).normalize();
+            e.push(dir.x * 1.8, 0.9, dir.z * 1.8);
+            e.hurtMarked = true;
+            if (dist < 45) e.setRemainingFireTicks(160);
+        }
+        if (age % 2 == 0) {
+            for (int i = 0; i < 28; i++) {
+                double a = Math.PI * 2 * i / 28;
+                forced3(lvl, ParticleTypes.CLOUD, n.at.x + Math.cos(a) * r, n.at.y + 1.5, n.at.z + Math.sin(a) * r, 2, 0.6, 0.6, 0.6, 0.02);
+            }
+        }
+    }
+
+    /** Hongo de humo: bola de fuego inicial, tallo que sube hasta ~60 bloques y sombrero de fuego y humo. */
+    private static void mushroom(Nuke n, int age) {
+        ServerLevel lvl = n.lvl;
+        Vec3 at = n.at;
+        if (age < 20) forced3(lvl, ParticleTypes.FLAME, at.x, at.y + 3, at.z, 60, 9, 5, 9, 0.05);
+        if (age % 2 != 0) return;
+        double top = Math.min(age * 0.55, 62);
+        for (double h = 0; h <= top; h += 5) {
+            forced3(lvl, ParticleTypes.LARGE_SMOKE, at.x, at.y + h, at.z, 5, 2.6, 2.0, 2.6, 0.01);
+            if (h < top * 0.6) forced3(lvl, ParticleTypes.FLAME, at.x, at.y + h, at.z, 4, 2.0, 2.0, 2.0, 0.02);
+        }
+        double cap = at.y + top + 6;
+        forced3(lvl, ParticleTypes.FLAME, at.x, cap, at.z, 40, 11, 4, 11, 0.02);
+        forced3(lvl, ParticleTypes.LAVA, at.x, cap, at.z, 10, 10, 3, 10, 0.0);
+        forced3(lvl, ParticleTypes.LARGE_SMOKE, at.x, cap + 2, at.z, 30, 13, 5, 13, 0.01);
+    }
+
+    private static void endMeteors(MinecraftServer server, boolean announce) {
+        ServerLevel over = server.overworld();
+        for (Meteor m : METEORS) for (FallingBlockEntity f : m.parts) f.discard();
+        METEORS.clear();
+        NUKES.clear();
+        WorldBorder b = over.getWorldBorder();
+        b.setCenter(oldCx, oldCz);
+        b.setSize(oldSize);
+        over.setWeatherParameters(6000, 0, false, false);
+        for (Map.Entry<UUID, Saved> en : SAVED.entrySet()) {
+            ServerPlayer p = server.getPlayerList().getPlayer(en.getKey());
+            ServerLevel l = server.getLevel(en.getValue().dim());
+            if (p == null || l == null) continue;
+            Saved s = en.getValue();
+            p.teleportTo(l, s.x(), s.y(), s.z(), s.yaw(), s.pitch());
+        }
+        SAVED.clear();
+        metTick = -1;
+        if (announce) say(server, "§a§lLos meteoritos terminaron. ¡Sobrevivieron!");
+    }
+
+    // =========================================================== utilidades
+    /** Partículas visibles a larga distancia (force) para todos los jugadores del nivel. */
+    private static <T extends ParticleOptions> void forced(ServerLevel lvl, T opt, double x, double y, double z, int count, double spread, double speed) {
+        for (ServerPlayer p : lvl.players()) lvl.sendParticles(p, opt, true, x, y, z, count, spread, spread, spread, speed);
+    }
+
+    private static <T extends ParticleOptions> void forced3(ServerLevel lvl, T opt, double x, double y, double z, int count, double dx, double dy, double dz, double speed) {
+        for (ServerPlayer p : lvl.players()) lvl.sendParticles(p, opt, true, x, y, z, count, dx, dy, dz, speed);
+    }
+
+    private static final class RandomSourceHolder { static final Random rnd = new Random(); }
+
+    private static void stopAll(MinecraftServer server) {
+        if (sacTick >= 0) endSacrifice(server, sacId == null ? null : server.getPlayerList().getPlayer(sacId), false);
+        if (metTick >= 0) endMeteors(server, false);
+    }
+
+    @SubscribeEvent
+    public static void onTick(TickEvent.ServerTickEvent e) {
+        if (e.phase != TickEvent.Phase.END) return;
+        MinecraftServer server = e.getServer();
+        tickSacrifice(server);
+        tickMeteors(server);
+    }
+
+    /** Si el servidor se cierra durante los meteoritos, devuelve la barrera a su estado original (se guarda en el mundo). */
+    @SubscribeEvent
+    public static void onStopping(ServerStoppingEvent e) {
+        if (metTick >= 0) endMeteors(e.getServer(), false);
+    }
+}

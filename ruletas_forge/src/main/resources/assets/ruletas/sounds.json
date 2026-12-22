@@ -1,0 +1,122 @@
+{
+ "spin1": {
+  "sounds": [
+   {
+    "name": "ruletas:spin1",
+    "stream": false
+   }
+  ]
+ },
+ "spin2": {
+  "sounds": [
+   {
+    "name": "ruletas:spin2",
+    "stream": false
+   }
+  ]
+ },
+ "spin3": {
+  "sounds": [
+   {
+    "name": "ruletas:spin3",
+    "stream": false
+   }
+  ]
+ },
+ "spin4": {
+  "sounds": [
+   {
+    "name": "ruletas:spin4",
+    "stream": false
+   }
+  ]
+ },
+ "spin5": {
+  "sounds": [
+   {
+    "name": "ruletas:spin5",
+    "stream": false
+   }
+  ]
+ },
+ "spin6": {
+  "sounds": [
+   {
+    "name": "ruletas:spin6",
+    "stream": false
+   }
+  ]
+ },
+ "whoosh": {
+  "sounds": [
+   {
+    "name": "ruletas:whoosh",
+    "stream": false
+   }
+  ]
+ },
+ "win": {
+  "sounds": [
+   {
+    "name": "ruletas:win",
+    "stream": false
+   }
+  ]
+ },
+ "fanfare": {
+  "sounds": [
+   {
+    "name": "ruletas:fanfare",
+    "stream": false
+   }
+  ]
+ },
+ "boom": {
+  "sounds": [
+   {
+    "name": "ruletas:boom",
+    "stream": false
+   }
+  ]
+ },
+ "thunder": {
+  "sounds": [
+   {
+    "name": "ruletas:thunder",
+    "stream": false
+   }
+  ]
+ },
+ "beep": {
+  "sounds": [
+   {
+    "name": "ruletas:beep",
+    "stream": false
+   }
+  ]
+ },
+ "beep_end": {
+  "sounds": [
+   {
+    "name": "ruletas:beep_end",
+    "stream": false
+   }
+  ]
+ },
+ "capy_song": {
+  "sounds": [
+   {
+    "name": "ruletas:capy_song",
+    "stream": true
+   }
+  ]
+ },
+ "sacrificio": {
+  "sounds": [
+   {
+    "name": "ruletas:sacrificio",
+    "stream": true
+   }
+  ]
+ }
+}
