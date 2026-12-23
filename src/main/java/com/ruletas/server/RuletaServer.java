@@ -31,6 +31,8 @@ import java.util.List;
 public final class RuletaServer {
     /** Ticks hasta que aparece el mensaje en el cliente (7,7 s de animación). */
     public static final int RESULT_TICKS = 154;
+    /** Los comandos "evento ..." de la ruleta 6 esperan a que termine la animación del capibara (9,4 s + 18 s). */
+    public static final int EVENT_TICKS = 550;
 
     private record Pending(long due, CommandSourceStack src, List<String> cmds, String msg, int color, int roulette) {}
     private static final List<Pending> PENDING = new ArrayList<>();
@@ -42,7 +44,13 @@ public final class RuletaServer {
         ModNet.sendToAll(new FxPacket(1, roulette, color, message));
         List<String> cmds = new ArrayList<>();
         for (String c : commands) if (c != null && !c.isBlank()) cmds.add(c.trim());
-        PENDING.add(new Pending(now + RESULT_TICKS, src, cmds, message == null ? "" : message, color, roulette));
+        List<String> normal = new ArrayList<>(), events = new ArrayList<>();
+        for (String c : cmds) {
+            String low = c.startsWith("/") ? c.substring(1) : c;
+            if (roulette == 6 && low.toLowerCase().startsWith("evento")) events.add(c); else normal.add(c);
+        }
+        PENDING.add(new Pending(now + RESULT_TICKS, src, normal, message == null ? "" : message, color, roulette));
+        if (!events.isEmpty()) PENDING.add(new Pending(now + EVENT_TICKS, src, events, "", color, roulette));
     }
 
     @SubscribeEvent
@@ -60,6 +68,7 @@ public final class RuletaServer {
                 p.src().getServer().getPlayerList().broadcastSystemMessage(chat, false);
             }
             String player = p.src().getTextName();
+            EventManager.authorized = p.roulette() == 6;       // los eventos solo se activan desde la ruleta 6
             for (String raw : p.cmds()) {
                 String cmd = raw.startsWith("/") ? raw.substring(1) : raw;
                 cmd = cmd.replace("{mensaje}", p.msg()).replace("{jugador}", player);
@@ -69,6 +78,7 @@ public final class RuletaServer {
                     // un comando mal escrito no debe romper el resto
                 }
             }
+            EventManager.authorized = false;
         }
     }
 

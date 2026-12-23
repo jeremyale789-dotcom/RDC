@@ -66,6 +66,8 @@ public final class ClientFx {
             case 2 -> startTimer(n, col == 1);
             case 3 -> stopAll();
             case 4 -> timerOn = timerFinished = false;
+            case 5 -> { try { SacrificeFx.start(java.util.UUID.fromString(txt)); } catch (IllegalArgumentException ignored) { } }
+            case 6 -> SacrificeFx.stop();
             default -> { }
         }
     }
@@ -90,6 +92,7 @@ public final class ClientFx {
     }
 
     public static void stopAll() {
+        SacrificeFx.stop();
         stopRoulette();
         timerOn = timerFinished = false;
     }
@@ -162,6 +165,7 @@ public final class ClientFx {
             if (t >= endT) stopRoulette();
         }
         tickTimer();
+        SacrificeFx.tick();
     }
 
     private static void tickTimer() {
@@ -176,7 +180,7 @@ public final class ClientFx {
     }
 
     // =========================================================== render principal
-    public static boolean needsRender() { return active || timerOn || timerFinished; }
+    public static boolean needsRender() { return active || timerOn || timerFinished || SacrificeFx.isActive(); }
 
     public static void render(GuiGraphics gg) {
         Minecraft mc = Minecraft.getInstance();
@@ -184,6 +188,7 @@ public final class ClientFx {
         int W = gg.guiWidth(), H = gg.guiHeight();
         if (active) renderRoulette(gg, mc, W, H);
         renderTimer(gg, mc, W, H);
+        SacrificeFx.render(gg, W, H);
     }
 
     private static void renderRoulette(GuiGraphics gg, Minecraft mc, int W, int H) {

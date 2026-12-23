@@ -14,7 +14,7 @@ import java.util.List;
 
 /** Panel de /ruleta: elegir ruleta (1-6), escribir el mensaje, elegir su color y los comandos que se ejecutan al terminar. */
 public class RoulettePanelScreen extends Screen {
-    private static final int PW = 340, PH = 252;
+    private static final int PW = 340, PH = 280;
     private static int selected = 1;
     private static int colorIdx = 14;                       // amarillo
     private static String lastMsg = "";
@@ -22,6 +22,7 @@ public class RoulettePanelScreen extends Screen {
 
     private final List<Button> wheelButtons = new ArrayList<>();
     private EditBox msgBox;
+    private Button quickSac, quickMet;
     private final EditBox[] cmdBoxes = new EditBox[3];
     private int left, top;
 
@@ -57,11 +58,25 @@ public class RoulettePanelScreen extends Screen {
             addRenderableWidget(e);
         }
 
+        quickSac = Button.builder(Component.literal("+ Evento: Sacrificio"), b -> fillCmd("evento sacrificio {jugador}"))
+                .bounds(left + 20, top + 218, 150, 16).build();
+        quickMet = Button.builder(Component.literal("+ Evento: Meteoritos"), b -> fillCmd("evento meteoritos"))
+                .bounds(left + PW - 170, top + 218, 150, 16).build();
+        addRenderableWidget(quickSac);
+        addRenderableWidget(quickMet);
         addRenderableWidget(Button.builder(Component.literal("¡GIRAR!"), b -> spin())
                 .bounds(left + 20, top + PH - 28, 150, 20).build());
         addRenderableWidget(Button.builder(Component.literal("Cerrar"), b -> onClose())
                 .bounds(left + PW - 170, top + PH - 28, 150, 20).build());
         setInitialFocus(msgBox);
+    }
+
+    /** Pone el comando en la primera casilla vacía. {jugador} = quien lanza la ruleta; cámbialo por un nombre para elegir a otro. */
+    private void fillCmd(String cmd) {
+        for (EditBox e : cmdBoxes) {
+            if (e.getValue().isBlank()) { e.setValue(cmd); return; }
+        }
+        cmdBoxes[2].setValue(cmd);
     }
 
     private void remember() {
@@ -119,6 +134,8 @@ public class RoulettePanelScreen extends Screen {
             gg.fill(x, y, x + 34, y + 16, 0xFF000000 | RuletaColors.RGB[i]);
         }
 
+        quickSac.visible = selected == 6;                   // los eventos solo existen en la ruleta 6
+        quickMet.visible = selected == 6;
         super.render(gg, mx, my, pt);
 
         Button sel = wheelButtons.get(selected - 1);        // marca la ruleta elegida

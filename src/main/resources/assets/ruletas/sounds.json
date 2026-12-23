@@ -110,5 +110,13 @@
     "stream": true
    }
   ]
+ },
+ "sacrificio": {
+  "sounds": [
+   {
+    "name": "ruletas:sacrificio",
+    "stream": true
+   }
+  ]
  }
 }
