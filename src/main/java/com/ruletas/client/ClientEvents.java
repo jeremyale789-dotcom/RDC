@@ -36,6 +36,7 @@ public final class ClientEvents {
      */
     @SuppressWarnings("unchecked")
     public static void init() {
+        initSky();
         for (String n : new String[]{"net.minecraftforge.client.event.RenderGuiOverlayEvent$Post",
                                      "net.minecraftforge.client.event.RenderGuiLayerEvent$Post",
                                      "net.minecraftforge.client.event.RenderGuiEvent$Post"}) {
@@ -56,6 +57,50 @@ public final class ClientEvents {
             LOG.info("[ruletas] Dibujando con RenderTickEvent (al final de cada fotograma)");
         } catch (ClassNotFoundException e) {
             LOG.error("[ruletas] No hay forma de dibujar: ningún evento de render encontrado.");
+        }
+    }
+
+    // ---- cielo rojizo durante los meteoritos (por reflexión, como el resto de eventos de render)
+    @SuppressWarnings("unchecked")
+    private static void initSky() {
+        try {
+            Class<Event> c = (Class<Event>) Class.forName("net.minecraftforge.client.event.ViewportEvent$ComputeFogColor");
+            Method gr = c.getMethod("getRed"), gg = c.getMethod("getGreen"), gb = c.getMethod("getBlue");
+            Method sr = c.getMethod("setRed", float.class), sg = c.getMethod("setGreen", float.class), sb = c.getMethod("setBlue", float.class);
+            Consumer<Event> h = ev -> {
+                float i = SkyFx.intensity();
+                if (i <= 0f) return;
+                try {
+                    float r = (float) gr.invoke(ev), g = (float) gg.invoke(ev), b = (float) gb.invoke(ev);
+                    sr.invoke(ev, r + (0.86f - r) * i);
+                    sg.invoke(ev, g + (0.30f - g) * i);
+                    sb.invoke(ev, b + (0.08f - b) * i);
+                } catch (ReflectiveOperationException ignored) { }
+            };
+            MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, c, h);
+            LOG.info("[ruletas] Cielo rojizo: color de niebla enganchado");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOG.warn("[ruletas] No se pudo enganchar el color del cielo: {}", e.toString());
+        }
+        try {
+            Class<Event> c = (Class<Event>) Class.forName("net.minecraftforge.client.event.ViewportEvent$RenderFog");
+            Method gf = c.getMethod("getFarPlaneDistance"), gn = c.getMethod("getNearPlaneDistance");
+            Method sf = c.getMethod("setFarPlaneDistance", float.class), sn = c.getMethod("setNearPlaneDistance", float.class);
+            Method cancel = c.getMethod("setCanceled", boolean.class);
+            Consumer<Event> h = ev -> {
+                float i = SkyFx.intensity();
+                if (i <= 0f) return;
+                try {
+                    float far = (float) gf.invoke(ev), near = (float) gn.invoke(ev);
+                    sf.invoke(ev, far * (1f - 0.55f * i));                    // el aire se espesa con humo
+                    sn.invoke(ev, near * (1f - 0.55f * i));
+                    cancel.invoke(ev, true);                                  // Forge exige cancelar para aplicar los cambios
+                } catch (ReflectiveOperationException ignored) { }
+            };
+            MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, c, h);
+            LOG.info("[ruletas] Cielo rojizo: niebla enganchada");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOG.warn("[ruletas] No se pudo enganchar la niebla: {}", e.toString());
         }
     }
 

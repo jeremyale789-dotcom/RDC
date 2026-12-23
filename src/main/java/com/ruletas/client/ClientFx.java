@@ -68,6 +68,8 @@ public final class ClientFx {
             case 4 -> timerOn = timerFinished = false;
             case 5 -> { try { SacrificeFx.start(java.util.UUID.fromString(txt)); } catch (IllegalArgumentException ignored) { } }
             case 6 -> SacrificeFx.stop();
+            case 7 -> SkyFx.start(n);
+            case 8 -> SkyFx.stop();
             default -> { }
         }
     }
@@ -93,6 +95,7 @@ public final class ClientFx {
 
     public static void stopAll() {
         SacrificeFx.stop();
+        SkyFx.stop();
         stopRoulette();
         timerOn = timerFinished = false;
     }
@@ -155,7 +158,7 @@ public final class ClientFx {
                     mc.getTextureManager().getTexture(CapibaraFxModel.TEX);
                     songSnd = snd("capy_song", 1f, 1f);               // la canción ya está recortada desde el segundo 40
                 }
-                double[] tt = {0.0, 0.55, 1.15, 1.6};
+                double[] tt = {0.0, 0.07, 0.15, 0.24};
                 for (int i = 0; i < tt.length; i++) {
                     if (!thunderDone[i] && c >= tt[i]) { thunderDone[i] = true; snd("thunder", 1f, 0.9f + 0.1f * i); }
                 }
@@ -214,7 +217,7 @@ public final class ClientFx {
         float cx = W / 2f, cy = (float) (H * CAPY_CY);
 
         // rayos 2D al principio (solo en la zona central, sin tapar la pantalla)
-        if (c < 2.0) lightning(gg, W, H, c);
+        if (c < SLAM) lightning(gg, W, H, c);
 
         if (c < SLAM) return;
         double p = c - SLAM;

@@ -2,6 +2,10 @@ package com.ruletas.client;
 
 import com.ruletas.RuletasMod;
 import net.minecraft.client.CameraType;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.resources.sounds.SoundInstance;
@@ -20,7 +24,9 @@ public final class SacrificeFx {
     private static final double VIDEO_START = 1.0;          // el video continúa de corte en corte desde el segundo 1
     private static final int VFPS = 15, FRAMES_PER_ATLAS = 80, COLS = 8, FW = 480, FH = 270, TEX_W = 3840, TEX_H = 2700;
 
-    private static boolean active, camSet;
+    private static final double CAM_DIST = 7.0;             // la cámara grupal se ve desde 7 bloques
+    private static boolean active, camSet, prevHide;
+    private static ArmorStand cam;
     private static long startNs;
     private static UUID target;
     private static CameraType prevCam;
@@ -42,10 +48,17 @@ public final class SacrificeFx {
         active = true;
         startNs = System.nanoTime();
         snd = ClientFx.snd("sacrificio", 1f, 1f);
-        if (mc.player != null && mc.player.getUUID().equals(id)) {                // el elegido se ve a sí mismo de frente
+        // cámara grupal: todos ven al sacrificado desde 7 bloques con una cámara que orbita despacio (sin HUD)
+        if (mc.level != null && mc.player != null) {
             prevCam = mc.options.getCameraType();
-            mc.options.setCameraType(CameraType.THIRD_PERSON_FRONT);
+            prevHide = mc.options.hideGui;
+            cam = new ArmorStand(EntityType.ARMOR_STAND, mc.level);
+            cam.noPhysics = true;
+            mc.options.setCameraType(CameraType.FIRST_PERSON);
+            mc.options.hideGui = true;
             camSet = true;
+            updateCamera(mc, true);
+            mc.setCameraEntity(cam);
         }
     }
 
@@ -56,8 +69,13 @@ public final class SacrificeFx {
         for (int k = 0; k < 3; k++) mc.getTextureManager().release(tex(k));
         if (snd != null) mc.getSoundManager().stop(snd);
         snd = null;
-        if (camSet && prevCam != null) mc.options.setCameraType(prevCam);
+        if (camSet) {
+            if (mc.player != null) mc.setCameraEntity(mc.player);
+            if (prevCam != null) mc.options.setCameraType(prevCam);
+            mc.options.hideGui = prevHide;
+        }
         camSet = false;
+        cam = null;
     }
 
     public static boolean isPosed(UUID id) { return active && id.equals(target); }
@@ -66,7 +84,28 @@ public final class SacrificeFx {
     public static double time() { return (System.nanoTime() - startNs) / 1e9; }
 
     public static void tick() {
-        if (active && time() >= DUR + 0.5) stop();
+        if (!active) return;
+        if (time() >= DUR + 0.5) { stop(); return; }
+        if (camSet) updateCamera(Minecraft.getInstance(), false);
+    }
+
+    /** Coloca la cámara a 7 bloques del sacrificado, orbitando ~60° durante el evento y subiendo y bajando suavemente. */
+    private static void updateCamera(Minecraft mc, boolean first) {
+        if (cam == null || mc.level == null || !(mc.level.getPlayerByUUID(target) instanceof AbstractClientPlayer tp)) return;
+        double t = Math.min(time(), DUR);
+        double ang = Math.toRadians(tp.yBodyRot) + Math.toRadians(-30 + 60 * t / DUR);
+        double cx = tp.getX() - Math.sin(ang) * CAM_DIST, cz = tp.getZ() + Math.cos(ang) * CAM_DIST;
+        double cy = tp.getY() + 0.5 + 2.0 * Math.pow(Math.sin(Math.PI * t / DUR), 2);
+        double dx = tp.getX() - cx, dy = tp.getY() + 0.9 - cy, dz = tp.getZ() - cz;
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, Math.hypot(dx, dz)));
+        if (!first) yaw = cam.getYRot() + Mth.wrapDegrees(yaw - cam.getYRot());          // sin saltos al cruzar ±180°
+        cam.xo = cam.xOld = cam.getX(); cam.yo = cam.yOld = cam.getY(); cam.zo = cam.zOld = cam.getZ();
+        cam.yRotO = first ? yaw : cam.getYRot(); cam.xRotO = first ? pitch : cam.getXRot();
+        cam.setPos(cx, cy - cam.getEyeHeight(), cz);
+        cam.setYRot(yaw);
+        cam.setXRot(pitch);
+        if (first) { cam.xo = cam.xOld = cx; cam.yo = cam.yOld = cy - cam.getEyeHeight(); cam.zo = cam.zOld = cz; }
     }
 
     public static void render(GuiGraphics gg, int W, int H) {

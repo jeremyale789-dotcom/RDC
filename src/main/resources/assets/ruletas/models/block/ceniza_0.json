@@ -1,0 +1,7 @@
+{
+ "parent": "ruletas:block/ceniza_base",
+ "textures": {
+  "texture": "ruletas:block/ceniza_0",
+  "particle": "ruletas:block/ceniza_0"
+ }
+}

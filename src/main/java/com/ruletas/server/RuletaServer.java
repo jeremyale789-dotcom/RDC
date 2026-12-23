@@ -49,7 +49,7 @@ public final class RuletaServer {
             String low = c.startsWith("/") ? c.substring(1) : c;
             if (roulette == 6 && low.toLowerCase().startsWith("evento")) events.add(c); else normal.add(c);
         }
-        PENDING.add(new Pending(now + RESULT_TICKS, src, normal, message == null ? "" : message, color, roulette));
+        PENDING.add(new Pending(now + (roulette == 6 ? EVENT_TICKS : RESULT_TICKS), src, normal, message == null ? "" : message, color, roulette));   // ruleta 6: el texto sale al acabar la cabeza del capibara
         if (!events.isEmpty()) PENDING.add(new Pending(now + EVENT_TICKS, src, events, "", color, roulette));
     }
 

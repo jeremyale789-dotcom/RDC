@@ -118,5 +118,29 @@
     "stream": true
    }
   ]
+ },
+ "meteor_fly": {
+  "sounds": [
+   {
+    "name": "ruletas:meteor_fly",
+    "stream": false
+   }
+  ]
+ },
+ "nuke_boom": {
+  "sounds": [
+   {
+    "name": "ruletas:nuke_boom",
+    "stream": false
+   }
+  ]
+ },
+ "ash_poof": {
+  "sounds": [
+   {
+    "name": "ruletas:ash_poof",
+    "stream": false
+   }
+  ]
  }
 }

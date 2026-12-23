@@ -1,0 +1,19 @@
+{
+ "variants": {
+  "age=0": {
+   "model": "ruletas:block/ceniza_0"
+  },
+  "age=1": {
+   "model": "ruletas:block/ceniza_1"
+  },
+  "age=2": {
+   "model": "ruletas:block/ceniza_2"
+  },
+  "age=3": {
+   "model": "ruletas:block/ceniza_3"
+  },
+  "age=4": {
+   "model": "ruletas:block/ceniza_4"
+  }
+ }
+}

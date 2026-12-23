@@ -2,12 +2,15 @@ package com.ruletas.server;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.ruletas.RuletasMod;
+import com.ruletas.block.AshBlock;
+import com.ruletas.block.ModBlocks;
 import com.ruletas.net.FxPacket;
 import com.ruletas.net.ModNet;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
@@ -24,7 +27,11 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvent;
+
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
@@ -76,6 +83,7 @@ public final class EventManager {
     private static double destX, destZ;
     private static final Map<UUID, Saved> SAVED = new HashMap<>();
     private static final List<Meteor> METEORS = new ArrayList<>();
+    private static final List<Object[]> FAR = new ArrayList<>();   // {tick de impacto, posición}
     private static double oldCx, oldCz, oldSize;
 
     private EventManager() {}
@@ -153,7 +161,7 @@ public final class EventManager {
         if (k >= 40 && k <= 550) {
             double yawR = Math.toRadians(t.getYRot());
             double rx = Math.cos(yawR) * 0.14, rz = Math.sin(yawR) * 0.14;
-            double ey = sacPos.y + 1.62 + 0.2;          // flota un poco
+            double ey = sacPos.y + 1.62 - 0.32;         // arrodillado: los ojos van más bajos
             DustParticleOptions red = new DustParticleOptions(new Vector3f(1f, 0.05f, 0.05f), 2.2f);
             DustParticleOptions core = new DustParticleOptions(new Vector3f(1f, 0.85f, 0.85f), 1.2f);
             for (int side = -1; side <= 1; side += 2) {
@@ -176,12 +184,37 @@ public final class EventManager {
             t.setInvulnerable(false);
             t.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
             if (kill) {
+                ServerLevel lvl = t.serverLevel();
+                ash(lvl, sacPos, t.getYRot(), RandomSourceHolder.rnd);
+                sound(lvl, "ash_poof", sacPos.x, sacPos.y, sacPos.z, 3f, 1f);
+                forced3(lvl, ParticleTypes.ASH, sacPos.x, sacPos.y + 1, sacPos.z, 160, 1.2, 1.2, 1.2, 0.05);
+                forced3(lvl, ParticleTypes.LARGE_SMOKE, sacPos.x, sacPos.y + 1, sacPos.z, 40, 0.8, 1.0, 0.8, 0.02);
+                forced3(lvl, ParticleTypes.POOF, sacPos.x, sacPos.y + 1, sacPos.z, 40, 0.8, 1.0, 0.8, 0.05);
                 t.hurt(t.damageSources().genericKill(), Float.MAX_VALUE);
                 say(server, "§6§l" + t.getGameProfile().getName() + " se sacrificó para salvar el mundo.");
             }
         }
         sacTick = -1;
         sacId = null;
+    }
+
+    /** Silueta de una persona hecha de ceniza (vista desde arriba, ~7x10 bloques), orientada como miraba el jugador. */
+    private static void ash(ServerLevel lvl, Vec3 pos, float yawDeg, Random rnd) {
+        String[] shape = {"...X...", "..XXX..", "..XXX..", "XXXXXXX", "X.XXX.X", "X.XXX.X", "..XXX..", "..X.X..", "..X.X..", "..X.X.."};
+        double y = Math.toRadians(yawDeg);
+        double rx = Math.cos(y), rz = Math.sin(y), fx = -Math.sin(y), fz = Math.cos(y);
+        for (int v = 0; v < shape.length; v++) {
+            for (int u = 0; u < 7; u++) {
+                if (shape[v].charAt(u) != 'X') continue;
+                double lr = u - 3, lf = 4.0 - v;                       // la cabeza queda hacia donde miraba
+                int x = (int) Math.floor(pos.x + rx * lr + fx * lf), z = (int) Math.floor(pos.z + rz * lr + fz * lf);
+                if (!lvl.hasChunkAt(new BlockPos(x, (int) pos.y, z))) continue;
+                BlockPos bp = new BlockPos(x, lvl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+                BlockState cur = lvl.getBlockState(bp);
+                if ((cur.isAir() || cur.canBeReplaced()) && Block.canSupportCenter(lvl, bp.below(), Direction.UP))
+                    lvl.setBlock(bp, ModBlocks.CENIZA.get().defaultBlockState().setValue(AshBlock.AGE, rnd.nextInt(2)), 3);
+            }
+        }
     }
 
     // =========================================================== meteoritos
@@ -245,6 +278,7 @@ public final class EventManager {
 
         over.setWeatherParameters(0, MET_TICKS + 200, true, true);
         metTick = 0;
+        ModNet.sendToAll(new FxPacket(7, MET_TICKS, 0, ""));
         say(server, "§4§lLLUVIA DE METEORITOS§r§c: sobrevivan 10 minutos. No hay escapatoria.");
         return 1;
     }
@@ -274,7 +308,9 @@ public final class EventManager {
                     double ty = lvl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, (int) tx, (int) tz);
                     spawnMeteor(lvl, new Vec3(tx, ty, tz), rnd);
                 } else {
-                    impact(lvl, new Vec3(tx, lvl.getSeaLevel(), tz), rnd, false);   // zona lejana: se ve y se siente la explosión
+                    Vec3 far = new Vec3(tx, lvl.getSeaLevel(), tz);                 // zona lejana: no hay meteorito visible, pero sí sonido y explosión
+                    sound(lvl, "meteor_fly", far.x, far.y, far.z, 14f, 1f);
+                    FAR.add(new Object[]{k + 60, far});
                 }
             }
         }
@@ -302,6 +338,10 @@ public final class EventManager {
             if (k % 8 == 0) lvl.playSound(null, next.x, next.y, next.z, SoundEvents.FIRECHARGE_USE, SoundSource.AMBIENT, 8f, 0.5f);
         }
 
+        for (Iterator<Object[]> fi = FAR.iterator(); fi.hasNext(); ) {
+            Object[] f = fi.next();
+            if ((int) f[0] <= k) { impact(lvl, (Vec3) f[1], rnd, false); fi.remove(); }
+        }
         tickNukes(rnd);
 
         // barrera: quien reaparece fuera de la zona vuelve a entrar
@@ -329,12 +369,16 @@ public final class EventManager {
         Vec3 start = target.subtract(vel.scale(60));
         BlockPos sp = BlockPos.containing(start);
         if (!lvl.hasChunkAt(sp)) { impact(lvl, target, rnd, true); return; }
+        sound(lvl, "meteor_fly", target.x, target.y, target.z, 14f, 1f);     // crece durante 3 s y llega a su punto máximo justo al impactar
         Meteor m = new Meteor();
         m.pos = start; m.vel = vel;
-        int[][] cluster = {{0, 0, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, 1, 0}, {0, -1, 0}};
+        // roca esférica de 19 bloques (radio ~1,5) con núcleo fundido y texturas propias
+        List<int[]> cluster = new ArrayList<>();
+        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
+            if (x * x + y * y + z * z <= 2) cluster.add(new int[]{x, y, z});
         for (int[] o : cluster) {
-            BlockState st = (o[0] == 0 && o[1] == 0 && o[2] == 0) || rnd.nextBoolean()
-                    ? Blocks.MAGMA_BLOCK.defaultBlockState() : Blocks.NETHERRACK.defaultBlockState();
+            BlockState st = (o[0] == 0 && o[1] == 0 && o[2] == 0) || (Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]) == 1 && rnd.nextInt(3) == 0)
+                    ? ModBlocks.METEORITO_NUCLEO.get().defaultBlockState() : ModBlocks.METEORITO.get().defaultBlockState();
             FallingBlockEntity fb = FallingBlockEntity.fall(lvl, sp.offset(o[0], o[1], o[2]), st);
             fb.dropItem = false;
             fb.setNoGravity(true);
@@ -375,7 +419,7 @@ public final class EventManager {
         forced3(lvl, ParticleTypes.FLASH, at.x, at.y + 2, at.z, 1, 0, 0, 0, 0);
         forced3(lvl, ParticleTypes.EXPLOSION_EMITTER, at.x, at.y + 2, at.z, 6, 6, 3, 6, 0);
         lvl.explode(null, at.x, at.y + 1, at.z, 14f, false, Level.ExplosionInteraction.NONE);   // daño y sonido; el cráter se cava aparte
-        lvl.playSound(null, at.x, at.y, at.z, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.WEATHER, 14f, 0.45f);
+        sound(lvl, "nuke_boom", at.x, at.y, at.z, 20f, 1f);
         NUKES.add(n);
     }
 
@@ -386,6 +430,7 @@ public final class EventManager {
             int age = n.age++;
             if (n.carve && age < 8) carve(n, age);
             if (n.carve && age == 8) scorch(n, rnd);
+            if (age == 10) sound(n.lvl, "nuke_boom", n.at.x, n.at.y, n.at.z, 8f, 0.7f);   // eco grave de la onda
             if (age <= 50) shock(n, age);
             if (age < 150) mushroom(n, age);
             if (age >= 150) it.remove();
@@ -440,7 +485,9 @@ public final class EventManager {
             double dist = e.position().distanceTo(n.at);
             if (dist > r || dist > SHOCK_R) continue;
             n.hit.add(e.getUUID());
-            float dmg = (float) (40 * Math.pow(1 - dist / SHOCK_R, 1.4) + 3);
+            // daño enorme y casi igual en toda la onda: nadie sobrevive sin tótem, y quien lo tiene lo gasta sí o sí
+            float dmg = (float) (150 * Math.pow(1 - dist / SHOCK_R, 0.9) + 14);
+            e.invulnerableTime = 0;
             e.hurt(lvl.damageSources().explosion(null, null), dmg);
             Vec3 dir = e.position().subtract(n.at).normalize();
             e.push(dir.x * 1.8, 0.9, dir.z * 1.8);
@@ -477,6 +524,7 @@ public final class EventManager {
         for (Meteor m : METEORS) for (FallingBlockEntity f : m.parts) f.discard();
         METEORS.clear();
         NUKES.clear();
+        FAR.clear();
         WorldBorder b = over.getWorldBorder();
         b.setCenter(oldCx, oldCz);
         b.setSize(oldSize);
@@ -490,6 +538,7 @@ public final class EventManager {
         }
         SAVED.clear();
         metTick = -1;
+        ModNet.sendToAll(new FxPacket(8, 0, 0, ""));
         if (announce) say(server, "§a§lLos meteoritos terminaron. ¡Sobrevivieron!");
     }
 
@@ -501,6 +550,12 @@ public final class EventManager {
 
     private static <T extends ParticleOptions> void forced3(ServerLevel lvl, T opt, double x, double y, double z, int count, double dx, double dy, double dz, double speed) {
         for (ServerPlayer p : lvl.players()) lvl.sendParticles(p, opt, true, x, y, z, count, dx, dy, dz, speed);
+    }
+
+    /** Reproduce un sonido propio del mod (sounds.json) a todos los jugadores cercanos. Volumen > 1 = se oye más lejos (16 bloques por unidad). */
+    private static void sound(ServerLevel lvl, String name, double x, double y, double z, float vol, float pitch) {
+        SoundEvent ev = SoundEvent.createVariableRangeEvent(ResourceLocation.fromNamespaceAndPath(RuletasMod.ID, name));
+        lvl.playSound(null, x, y, z, ev, SoundSource.WEATHER, vol, pitch);
     }
 
     private static final class RandomSourceHolder { static final Random rnd = new Random(); }
