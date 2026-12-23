@@ -66,7 +66,7 @@ public final class ClientFx {
             case 2 -> startTimer(n, col == 1);
             case 3 -> stopAll();
             case 4 -> timerOn = timerFinished = false;
-            case 5 -> { try { SacrificeFx.start(java.util.UUID.fromString(txt)); } catch (IllegalArgumentException ignored) { } }
+            case 5 -> SacrificeFx.start(txt);
             case 6 -> SacrificeFx.stop();
             case 7 -> SkyFx.start(n);
             case 8 -> SkyFx.stop();

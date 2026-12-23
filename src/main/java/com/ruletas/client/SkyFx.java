@@ -31,6 +31,6 @@ public final class SkyFx {
             if (f <= 0) { active = false; return 0f; }
             v *= f;
         }
-        return v * 0.6f;
+        return v * 0.9f;
     }
 }

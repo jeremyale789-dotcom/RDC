@@ -87,13 +87,21 @@ public final class ClientEvents {
             Method gf = c.getMethod("getFarPlaneDistance"), gn = c.getMethod("getNearPlaneDistance");
             Method sf = c.getMethod("setFarPlaneDistance", float.class), sn = c.getMethod("setNearPlaneDistance", float.class);
             Method cancel = c.getMethod("setCanceled", boolean.class);
+            Method gm = c.getMethod("getMode");
             Consumer<Event> h = ev -> {
                 float i = SkyFx.intensity();
                 if (i <= 0f) return;
                 try {
                     float far = (float) gf.invoke(ev), near = (float) gn.invoke(ev);
-                    sf.invoke(ev, far * (1f - 0.55f * i));                    // el aire se espesa con humo
-                    sn.invoke(ev, near * (1f - 0.55f * i));
+                    boolean sky = String.valueOf(gm.invoke(ev)).contains("SKY");
+                    if (sky) {
+                        // El cielo se dibuja con niebla: al acortarla, el cielo azul se va cubriendo del color de la niebla
+                        // (rojo anaranjado) desde el horizonte hacia arriba. Así se tiñe sin necesidad de lluvia ni tormenta.
+                        sf.invoke(ev, Math.max(18f, far * (1f - 0.92f * i)));
+                    } else {
+                        sf.invoke(ev, far * (1f - 0.5f * i));                // el aire del mundo también se espesa con humo
+                        sn.invoke(ev, near * (1f - 0.5f * i));
+                    }
                     cancel.invoke(ev, true);                                  // Forge exige cancelar para aplicar los cambios
                 } catch (ReflectiveOperationException ignored) { }
             };

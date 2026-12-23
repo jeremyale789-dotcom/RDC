@@ -21,3 +21,23 @@ Los sonidos se reproducen desde el tick del cliente, así que suenan aunque el d
 
 ## Recursos
 `tools/key.py` convierte los .webm (quita el fondo blanco y crea los atlas de 216 fotogramas); `tools/synth.py` genera los sonidos sintéticos.
+
+## Eventos (solo ruleta 6)
+Se escriben como comandos en las casillas del panel (en la ruleta 6 salen dos botones que los rellenan). El servidor **rechaza** `/evento ...` si no lo ejecuta una ruleta 6, y los inicia cuando termina la animación del capibara (~27 s).
+- `evento sacrificio <jugador>` (`{jugador}` = quien lanza la ruleta): 30 s. El elegido queda inmóvil, flotando, mirando al cielo con los brazos abiertos y lanzando rayos por los ojos; la pantalla alterna entre el juego y la animación de la Tierra a pantalla completa (sin el audio del video; suena `rayo_30s_final.mp3`). Al final muere.
+- `evento meteoritos`: 10 min. Todos van al centro de una zona de **1000x1000 bloques** a 1000-2000 bloques de la cama de un jugador al azar (o del spawn), y la zona **nunca queda a menos de 500 bloques del lobby (0, 0)**. El borde del mundo hace de barrera. Bolas de fuego con cola naranja caen por toda la zona; cada impacto es tipo bomba nuclear: destello, cráter enorme (18-24 bloques de radio con forro de magma y obsidiana), fuego, hongo de humo y una onda expansiva de 130 bloques que daña, empuja y quema. Al terminar vuelven a su posición y se restaura el borde.
+- `/evento parar` (operadores) cancela el evento en curso.
+Ajustes al principio de `EventManager.java` (duraciones, tamaño de la barrera, distancias) y `SacrificeFx.java` (cortes y tiempos).
+
+## Novedades (v2)
+- **Sacrificio:** el jugador se arrodilla mirando al cielo con los brazos abiertos. Cámara grupal: todos ven la escena desde 7 bloques con una cámara que orbita despacio (sin HUD). Al morir deja una silueta de **ceniza** (bloque `ruletas:ceniza`, 5 etapas) que se va deshaciendo sola, ~1 etapa por día de Minecraft.
+- **Meteoritos:** meteoritos de roca con grietas de lava y núcleo fundido (texturas propias, `tools/blocksgen.py`), cola naranja, y sonidos propios sincronizados: `meteor_fly` crece durante los 3 s de caída y llega a su máximo justo al impactar, `nuke_boom` suena en el impacto (`tools/synth2.py`). La onda expansiva hace daño letal casi en todo su alcance: los tótems se activan sí o sí. El cielo y la niebla se tiñen poco a poco de rojo anaranjado (~75 % del evento).
+- **Ruleta 6:** el rayo dura 0,3 s y la cabeza del capibara aparece de inmediato. El mensaje del chat (y los comandos) salen al terminar la animación de la cabeza.
+- Ahora el mod añade bloques, así que **servidor y jugadores deben tener el mod**.
+
+## Novedades (v3)
+- **Sacrificio:** `evento sacrificio <jugador> [x y z]` (acepta `~`): si das coordenadas, el elegido se teletransporta ahí antes de empezar. Cámara **fija** a 7 bloques por delante de él.
+- **Explosión real:** cada impacto crea una entidad (`NukeEntity`) que se dibuja con geometría 3D y texturas propias (`tools/nukegen.py`): destello, bola de fuego, tallo, hongo de fuego/humo y la onda expansiva (anillo + muro de polvo) de **200 bloques**, sin partículas. El daño de la onda es lo bastante alto para que los tótems se activen.
+- **Meteoritos a tu control:** `evento meteoritos manual` no deja caer ninguno solo. Durante la lluvia (solo operadores): `/evento meteorito` (cerca de un jugador al azar), `/evento meteorito jugador <jugador>`, `/evento meteorito <x> <z>`, y `/evento automatico true|false` para activar o apagar los automáticos.
+- **Cielo rojizo sin lluvia:** el cielo se dibuja con niebla; al acortarla y teñirla de naranja el cielo se va cubriendo desde el horizonte. Ya no se usa el clima.
+- **Vacío:** `Level.getHeight` devolvía el fondo del mundo en chunks sin cargar y te teletransportaba bajo el suelo. Ahora el chunk se carga antes (`surfaceY`).
