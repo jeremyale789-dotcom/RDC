@@ -14,5 +14,6 @@ public final class ClientSetup {
     @SubscribeEvent
     public static void renderers(EntityRenderersEvent.RegisterRenderers e) {
         e.registerEntityRenderer(ModEntities.NUKE.get(), NukeRenderer::new);
+        e.registerEntityRenderer(ModEntities.ASH_BODY.get(), AshBodyRenderer::new);
     }
 }

@@ -14,6 +14,7 @@ import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import com.ruletas.entity.ModEntities;
 import com.ruletas.entity.NukeEntity;
+import com.ruletas.entity.AshBodyEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
@@ -65,7 +66,11 @@ public final class EventManager {
     static boolean authorized;
 
     // ---- ajustes
-    private static final int SAC_TICKS = 600;               // 30 s
+    private static final int PREP = 60;                     // 3 s de preparación antes de empezar (el cliente carga el video y suena el audio al terminar)
+    private static final int SAC_TICKS = 600;               // 30 s de evento, contados desde el fin de la preparación
+    private static final int SAC_TAIL = 50;                 // 2,5 s más para ver el cuerpo de ceniza antes de devolver la cámara
+    /** Golpes del audio (en ticks desde t=0): se aprovechan para soltar chispas y un destello de energía en el juego. */
+    private static final int[] PULSES = {60, 120, 170, 230, 290, 350, 400, 460, 520};
     private static final int MET_TICKS = 12000;             // 10 min
     private static final double BORDER_SIZE = 1000;         // diámetro de la zona/barrera (1000 bloques)
     private static final double MIN_DIST = 1000, MAX_DIST = 2000;   // distancia de la zona a la cama de un jugador
@@ -169,7 +174,7 @@ public final class EventManager {
         ModNet.sendToAll(new FxPacket(5, 0, 0, sacId + "|" + sacPos.x + "|" + sacPos.y + "|" + sacPos.z + "|" + sacYaw));
         say(server, "§c§l" + target.getGameProfile().getName() + " se sacrificará para salvar el mundo...");
 
-        target.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, SAC_TICKS + 40, 255, false, false, false));
+        target.addEffect(new MobEffectInstance(MobEffects.MOVEMENT_SLOWDOWN, PREP + SAC_TICKS + SAC_TAIL + 40, 255, false, false, false));
         target.setInvulnerable(true);
 
         // los demás jugadores se colocan en círculo alrededor, mirándolo (fuera de la línea de la cámara)
@@ -192,53 +197,89 @@ public final class EventManager {
         if (t == null) { endSacrifice(server, null, false); return; }
         ServerLevel lvl = t.serverLevel();
         int k = sacTick++;
+        int s = k - PREP;                                     // ticks de evento (s = 0 es cuando empieza el audio en los clientes)
 
-        // inmóvil
-        if (k % 5 == 0 || t.position().distanceToSqr(sacPos) > 0.25)                       // inmóvil y mirando al cielo
+        // inmóvil y mirando al cielo
+        if (s < SAC_TICKS && (k % 5 == 0 || t.position().distanceToSqr(sacPos) > 0.25))
             t.connection.teleport(sacPos.x, sacPos.y, sacPos.z, sacYaw, -85f);
 
-        // carga de energía
-        if (k < 60) lvl.sendParticles(ParticleTypes.END_ROD, sacPos.x, sacPos.y + 1.0, sacPos.z, 6, 1.2, 1.2, 1.2, 0.06);
+        if (s < SAC_TICKS) {
+            // carga de energía (preparación y primeros segundos)
+            if (s < 60) lvl.sendParticles(ParticleTypes.END_ROD, sacPos.x, sacPos.y + 1.0, sacPos.z, 6, 1.2, 1.2, 1.2, 0.06);
 
-        // rayos por los ojos, hacia el cielo (de 2,0 s a 27,5 s)
-        if (k >= 40 && k <= 550) {
-            double yawR = Math.toRadians(sacYaw);
-            double rx = Math.cos(yawR) * 0.14, rz = Math.sin(yawR) * 0.14;
-            double ey = sacPos.y + 1.62 - 0.32;         // arrodillado: los ojos van más bajos
-            DustParticleOptions red = new DustParticleOptions(new Vector3f(1f, 0.05f, 0.05f), 2.2f);
-            DustParticleOptions core = new DustParticleOptions(new Vector3f(1f, 0.85f, 0.85f), 1.2f);
-            for (int side = -1; side <= 1; side += 2) {
-                double bx = sacPos.x + rx * side, bz = sacPos.z + rz * side;
-                for (double h = 0; h < 70; h += 1.3) {
-                    forced(lvl, red, bx, ey + h, bz, 1, 0.06, 0.0);
-                    if (((int) (h * 10) % 2) == 0) forced(lvl, core, bx, ey + h, bz, 1, 0.02, 0.0);
+            // rayos por los ojos hacia el cielo: del segundo 2,0 al 29,0 del audio
+            if (s >= 40 && s <= 580) {
+                double yawR = Math.toRadians(sacYaw);
+                double rx = Math.cos(yawR) * 0.14, rz = Math.sin(yawR) * 0.14;
+                double ey = sacPos.y + 1.62 - 0.32;         // arrodillado: los ojos van más bajos
+                DustParticleOptions red = new DustParticleOptions(new Vector3f(1f, 0.05f, 0.05f), 2.2f);
+                DustParticleOptions core = new DustParticleOptions(new Vector3f(1f, 0.85f, 0.85f), 1.2f);
+                for (int side = -1; side <= 1; side += 2) {
+                    double bx = sacPos.x + rx * side, bz = sacPos.z + rz * side;
+                    for (double h = 0; h < 70; h += 1.3) {
+                        forced(lvl, red, bx, ey + h, bz, 1, 0.06, 0.0);
+                        if (((int) (h * 10) % 2) == 0) forced(lvl, core, bx, ey + h, bz, 1, 0.02, 0.0);
+                    }
+                    forced(lvl, ParticleTypes.FLAME, bx, ey, bz, 3, 0.15, 0.02);
                 }
-                forced(lvl, ParticleTypes.FLAME, bx, ey, bz, 3, 0.15, 0.02);
+                if (s % 4 == 0) forced(lvl, ParticleTypes.ELECTRIC_SPARK, sacPos.x, sacPos.y + 1.2, sacPos.z, 8, 1.0, 0.3);
             }
-            if (k % 4 == 0) forced(lvl, ParticleTypes.ELECTRIC_SPARK, sacPos.x, sacPos.y + 1.2, sacPos.z, 8, 1.0, 0.3);
+            // destello de energía en cada golpe del audio
+            for (int pulse : PULSES) {
+                if (s == pulse) {
+                    forced3(lvl, ParticleTypes.ELECTRIC_SPARK, sacPos.x, sacPos.y + 1.0, sacPos.z, 80, 2.5, 1.5, 2.5, 0.25);
+                    forced3(lvl, ParticleTypes.END_ROD, sacPos.x, sacPos.y + 1.0, sacPos.z, 40, 2.0, 1.2, 2.0, 0.2);
+                }
+            }
+        } else if (s == SAC_TICKS) {
+            killSacrificed(server, t);                         // la muerte llega justo cuando termina el audio (30 s)
         }
 
-        if (k >= SAC_TICKS) endSacrifice(server, t, true);
+        if (s >= SAC_TICKS + SAC_TAIL) endSacrifice(server, null, false);
     }
 
-    private static void endSacrifice(MinecraftServer server, ServerPlayer t, boolean kill) {
+    /** Muerte del sacrificado: queda su cuerpo de ceniza (que se deshace con los días) y un poco de ceniza en el suelo. */
+    private static void killSacrificed(MinecraftServer server, ServerPlayer t) {
+        ServerLevel lvl = t.serverLevel();
+        t.setInvulnerable(false);
+        t.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
+        AshBodyEntity body = ModEntities.ASH_BODY.get().create(lvl);
+        if (body != null) {
+            body.setPos(sacPos.x, sacPos.y, sacPos.z);
+            body.setYRot(sacYaw);
+            body.start(lvl.getDayTime());
+            lvl.addFreshEntity(body);
+        }
+        ashPile(lvl, sacPos, RandomSourceHolder.rnd);
+        sound(lvl, "ash_poof", sacPos.x, sacPos.y, sacPos.z, 3f, 1f);
+        forced3(lvl, ParticleTypes.ASH, sacPos.x, sacPos.y + 1, sacPos.z, 160, 1.2, 1.2, 1.2, 0.05);
+        forced3(lvl, ParticleTypes.LARGE_SMOKE, sacPos.x, sacPos.y + 1, sacPos.z, 40, 0.8, 1.0, 0.8, 0.02);
+        t.hurt(t.damageSources().genericKill(), Float.MAX_VALUE);
+        say(server, "§6§l" + t.getGameProfile().getName() + " se sacrificó para salvar el mundo.");
+    }
+
+    /** Fin del evento (o cancelación): devuelve la cámara a todos y suelta al jugador si seguía vivo. */
+    private static void endSacrifice(MinecraftServer server, ServerPlayer t, boolean ignored) {
         ModNet.sendToAll(new FxPacket(6, 0, 0, ""));
-        if (t != null) {
-            t.setInvulnerable(false);
-            t.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
-            if (kill) {
-                ServerLevel lvl = t.serverLevel();
-                ash(lvl, sacPos, sacYaw, RandomSourceHolder.rnd);
-                sound(lvl, "ash_poof", sacPos.x, sacPos.y, sacPos.z, 3f, 1f);
-                forced3(lvl, ParticleTypes.ASH, sacPos.x, sacPos.y + 1, sacPos.z, 160, 1.2, 1.2, 1.2, 0.05);
-                forced3(lvl, ParticleTypes.LARGE_SMOKE, sacPos.x, sacPos.y + 1, sacPos.z, 40, 0.8, 1.0, 0.8, 0.02);
-                forced3(lvl, ParticleTypes.POOF, sacPos.x, sacPos.y + 1, sacPos.z, 40, 0.8, 1.0, 0.8, 0.05);
-                t.hurt(t.damageSources().genericKill(), Float.MAX_VALUE);
-                say(server, "§6§l" + t.getGameProfile().getName() + " se sacrificó para salvar el mundo.");
-            }
+        ServerPlayer p = t != null ? t : (sacId == null ? null : server.getPlayerList().getPlayer(sacId));
+        if (p != null) {
+            p.setInvulnerable(false);
+            p.removeEffect(MobEffects.MOVEMENT_SLOWDOWN);
         }
         sacTick = -1;
         sacId = null;
+    }
+
+    /** Una capa de ceniza de 3x3 bajo el cuerpo (el bloque se deshace solo con los días). */
+    private static void ashPile(ServerLevel lvl, Vec3 pos, Random rnd) {
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            int x = (int) Math.floor(pos.x) + dx, z = (int) Math.floor(pos.z) + dz;
+            if (!lvl.hasChunkAt(new BlockPos(x, (int) pos.y, z))) continue;
+            BlockPos bp = new BlockPos(x, lvl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z), z);
+            BlockState cur = lvl.getBlockState(bp);
+            if ((cur.isAir() || cur.canBeReplaced()) && Block.canSupportCenter(lvl, bp.below(), Direction.UP))
+                lvl.setBlock(bp, ModBlocks.CENIZA.get().defaultBlockState().setValue(AshBlock.AGE, rnd.nextInt(2)), 3);
+        }
     }
 
     /**

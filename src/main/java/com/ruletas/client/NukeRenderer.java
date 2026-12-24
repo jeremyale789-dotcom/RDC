@@ -71,13 +71,11 @@ public class NukeRenderer extends EntityRenderer<NukeEntity> {
         if (stemH > 1f) {
             float aStem = Math.min(1f, (t - 0.3f) / 0.8f) * fade;
             float glow = 1f - smooth((t - 1f) / 6f);
-            VertexConsumer vcF = buf.getBuffer(RenderType.entityTranslucentEmissive(FIRE));
-            VertexConsumer vcS = buf.getBuffer(RenderType.entityTranslucentEmissive(SMOKE));
             // núcleo incandescente
-            Mesh.tube(ps, vcF, 4.5f, 7.5f, stemH, 20, 12, 1.2f, stemH / 14f, t * 0.05f, -t * 0.6f,
+            Mesh.tube(ps, buf.getBuffer(RenderType.entityTranslucentEmissive(FIRE)), 4.5f, 7.5f, stemH, 20, 12, 1.2f, stemH / 14f, t * 0.05f, -t * 0.6f,
                     argb(aStem * glow, 1f, 0.75f, 0.35f), argb(aStem * glow * 0.85f, 1f, 0.45f, 0.12f), FULL, 0.08f, t);
             // capa de humo alrededor
-            Mesh.tube(ps, vcS, 6.2f, 10.5f, stemH, 20, 12, 1.5f, stemH / 18f, -t * 0.04f, -t * 0.35f,
+            Mesh.tube(ps, buf.getBuffer(RenderType.entityTranslucentEmissive(SMOKE)), 6.2f, 10.5f, stemH, 20, 12, 1.5f, stemH / 18f, -t * 0.04f, -t * 0.35f,
                     argb(aStem * 0.9f, 0.55f, 0.5f, 0.48f), argb(aStem * 0.85f, 0.32f, 0.3f, 0.3f), FULL, 0.09f, t);
         }
 
@@ -87,15 +85,13 @@ public class NukeRenderer extends EntityRenderer<NukeEntity> {
             float cy = stemH + 8f * g;
             float rx = 12f + 22f * g + (t > 6f ? Math.min(10f, (t - 6f) * 1.6f) : 0f);
             float cool = smooth((t - 3f) / 7f);
-            VertexConsumer vcF = buf.getBuffer(RenderType.entityTranslucentEmissive(FIRE));
-            VertexConsumer vcS = buf.getBuffer(RenderType.entityTranslucentEmissive(SMOKE));
             ps.pushPose(); ps.translate(0, cy, 0);
-            Mesh.ellipsoid(ps, vcF, rx, rx * 0.46f, rx, 18, 30, 3f, 1.6f, t * 0.03f, -t * 0.25f,
+            Mesh.ellipsoid(ps, buf.getBuffer(RenderType.entityTranslucentEmissive(FIRE)), rx, rx * 0.46f, rx, 18, 30, 3f, 1.6f, t * 0.03f, -t * 0.25f,
                     argb((1f - cool) * fade, 1f, 0.55f, 0.18f), FULL, 0.06f, t);
-            Mesh.ellipsoid(ps, vcS, rx * 1.04f, rx * 0.5f, rx * 1.04f, 18, 30, 3f, 1.6f, -t * 0.02f, -t * 0.18f,
+            Mesh.ellipsoid(ps, buf.getBuffer(RenderType.entityTranslucentEmissive(SMOKE)), rx * 1.04f, rx * 0.5f, rx * 1.04f, 18, 30, 3f, 1.6f, -t * 0.02f, -t * 0.18f,
                     argb((0.25f + 0.7f * cool) * fade * g, 0.62f - 0.25f * cool, 0.55f - 0.25f * cool, 0.5f - 0.22f * cool), FULL, 0.06f, t * 0.9f);
             // anillo de rodadura (donut) en el borde
-            Mesh.torus(ps, vcS, rx * 0.88f, rx * 0.26f, 30, 12, 4f, 1.2f, t * 0.05f, -t * 0.3f,
+            Mesh.torus(ps, buf.getBuffer(RenderType.entityTranslucentEmissive(SMOKE)), rx * 0.88f, rx * 0.26f, 30, 12, 4f, 1.2f, t * 0.05f, -t * 0.3f,
                     argb((0.35f + 0.5f * cool) * fade * g, 0.55f, 0.5f, 0.48f), FULL);
             ps.popPose();
         }

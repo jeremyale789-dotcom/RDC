@@ -16,14 +16,20 @@ import java.util.UUID;
  * con la animación de la Tierra a pantalla completa, todo al ritmo del audio de 30 s. El video va SIN su audio.
  */
 public final class SacrificeFx {
-    private static final double DUR = 30.0;
-    /** {inicio, fin, tipo}: tipo 0 = juego, 1 = animación de la Tierra. Alineado con los golpes del audio (3,0 / 8,5 / 14,5 / 20 / 23 / 26 s). */
-    private static final double[][] SEGS = {{0, 3, 0}, {3, 8.5, 1}, {8.5, 14.5, 0}, {14.5, 20, 1}, {20, 23, 0}, {23, 26, 1}, {26, 30, 0}};
-    private static final double VIDEO_START = 1.0;          // el video continúa de corte en corte desde el segundo 1
+    /** Segundos de preparación (el servidor y el cliente esperan lo mismo; dan tiempo a cargar las texturas del video). */
+    public static final double PREP_SECONDS = 3.0;
+    private static final double END_TIME = 32.5;             // se mantiene la cámara 2,5 s tras la muerte para ver el cuerpo de ceniza
+    /**
+     * {inicio, fin, tipo, segundo del video al empezar el tramo}. tipo 0 = juego, 1 = animación de la Tierra.
+     * El mp3 de 30 s es el audio del video extendido: sus primeros 16 s coinciden con el video (golpe del impacto en el 3,0 y destello
+     * final en el 12,2). Por eso cada tramo de animación empieza en un momento del video que cae justo en un golpe del audio:
+     * 3,0 s -> impacto (video 3,0) | 14,5 s -> impacto otra vez (video 3,0) | 23,0 s -> hacia el destello final, que cae en el 26,0 del audio.
+     */
+    private static final double[][] SEGS = {{0, 3, 0, 0}, {3, 8.5, 1, 3.0}, {8.5, 14.5, 0, 0}, {14.5, 20, 1, 3.0}, {20, 23, 0, 0}, {23, 29, 1, 9.2}, {29, 33, 0, 0}};
     private static final int VFPS = 15, FRAMES_PER_ATLAS = 80, COLS = 8, FW = 480, FH = 270, TEX_W = 3840, TEX_H = 2700;
 
     private static final double CAM_DIST = 7.0;             // la cámara grupal se ve desde 7 bloques
-    private static boolean active, camSet, prevHide;
+    private static boolean active, camSet, prevHide, audioStarted;
     private static ArmorStand cam;
     private static double camX, camY, camZ;
     private static float camYaw, camPitch;
@@ -55,11 +61,12 @@ public final class SacrificeFx {
         }
         stop();
         Minecraft mc = Minecraft.getInstance();
-        for (int k = 0; k < 3; k++) mc.getTextureManager().getTexture(tex(k));   // precarga los 3 atlas del video
+        long arrive = System.nanoTime();
+        for (int k = 0; k < 3; k++) mc.getTextureManager().getTexture(tex(k));   // precarga los 3 atlas del video (tarda; por eso hay preparación)
         target = id;
         active = true;
-        startNs = System.nanoTime();
-        snd = ClientFx.snd("sacrificio", 1f, 1f);
+        startNs = arrive + (long) (PREP_SECONDS * 1e9);          // t=0 a los 3 s de llegar el paquete, igual que en el servidor
+        audioStarted = false;
         // cámara fija: a 7 bloques por delante del sacrificado (hacia donde mira), un poco elevada, mirándolo. Sin HUD.
         if (mc.level != null && mc.player != null) {
             prevCam = mc.options.getCameraType();
@@ -104,25 +111,29 @@ public final class SacrificeFx {
 
     public static void tick() {
         if (!active) return;
-        if (time() >= DUR + 0.5) { stop(); return; }
+        double t = time();
+        if (!audioStarted && t >= 0) { audioStarted = true; snd = ClientFx.snd("sacrificio", 1f, 1f); }   // el audio empieza exactamente en t = 0
+        if (t >= END_TIME) { stop(); return; }
         if (camSet && cam != null) placeCamera();                               // cámara fija: se mantiene en su sitio
     }
 
     private static void placeCamera() {
         cam.setPos(camX, camY - cam.getEyeHeight(), camZ);
         cam.xo = cam.xOld = camX; cam.yo = cam.yOld = camY - cam.getEyeHeight(); cam.zo = cam.zOld = camZ;
+        // La cámara de una entidad viva (ArmorStand) toma la dirección de yHeadRot, no de yRot: por eso antes no apuntaba al jugador
         cam.setYRot(camYaw); cam.setXRot(camPitch);
         cam.yRotO = camYaw; cam.xRotO = camPitch;
+        cam.yHeadRot = camYaw; cam.yHeadRotO = camYaw;
+        cam.yBodyRot = camYaw; cam.yBodyRotO = camYaw;
     }
 
     public static void render(GuiGraphics gg, int W, int H) {
         if (!active) return;
         double t = time();
-        double videoSeconds = VIDEO_START;
         for (double[] s : SEGS) {
-            if (t >= s[1]) { if (s[2] == 1) videoSeconds += s[1] - s[0]; continue; }
-            if (t < s[0] || s[2] != 1) return;                      // tramo de juego: no se dibuja nada
-            double v = videoSeconds + (t - s[0]);
+            if (t < s[0] || t >= s[1]) continue;
+            if (s[2] != 1) return;                                   // tramo de juego: no se dibuja nada
+            double v = s[3] + (t - s[0]);                            // segundo del video (sincronizado con el audio)
             int f = Math.max(0, Math.min((int) (v * VFPS), 3 * FRAMES_PER_ATLAS - 1));
             int atlas = f / FRAMES_PER_ATLAS, local = f % FRAMES_PER_ATLAS;
             gg.fill(0, 0, W, H, 0xFF000000);

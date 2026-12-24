@@ -14,5 +14,10 @@ public final class ModEntities {
             () -> EntityType.Builder.<NukeEntity>of(NukeEntity::new, MobCategory.MISC).sized(1f, 1f)
                     .clientTrackingRange(32).updateInterval(Integer.MAX_VALUE).fireImmune().noSave().build("nuke"));
 
+    /** El cuerpo de ceniza (se guarda en el mundo y se deshace con los días). */
+    public static final RegistryObject<EntityType<AshBodyEntity>> ASH_BODY = ENTITIES.register("cuerpo_ceniza",
+            () -> EntityType.Builder.<AshBodyEntity>of(AshBodyEntity::new, MobCategory.MISC).sized(0.8f, 1.2f)
+                    .clientTrackingRange(10).updateInterval(20).fireImmune().build("cuerpo_ceniza"));
+
     private ModEntities() {}
 }

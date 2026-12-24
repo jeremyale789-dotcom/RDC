@@ -41,3 +41,9 @@ Ajustes al principio de `EventManager.java` (duraciones, tamaño de la barrera, 
 - **Meteoritos a tu control:** `evento meteoritos manual` no deja caer ninguno solo. Durante la lluvia (solo operadores): `/evento meteorito` (cerca de un jugador al azar), `/evento meteorito jugador <jugador>`, `/evento meteorito <x> <z>`, y `/evento automatico true|false` para activar o apagar los automáticos.
 - **Cielo rojizo sin lluvia:** el cielo se dibuja con niebla; al acortarla y teñirla de naranja el cielo se va cubriendo desde el horizonte. Ya no se usa el clima.
 - **Vacío:** `Level.getHeight` devolvía el fondo del mundo en chunks sin cargar y te teletransportaba bajo el suelo. Ahora el chunk se carga antes (`surfaceY`).
+
+## Correcciones (v4)
+- **Crash `Not building!`** en `NukeRenderer`: se pedían dos buffers de dibujo a la vez; ahora se pide uno justo antes de cada malla.
+- **Audio, video y juego sincronizados:** el mp3 de 30 s es el audio del video extendido (sus primeros 16 s coinciden: golpe en el 3,0 s y destello final en el 12,2 s). Cada tramo de animación arranca en el momento del video que cae en un golpe del audio (3,0 -> impacto, 14,5 -> impacto, 23,0 -> destello final en el 26,0). El servidor y los clientes esperan 3 s de preparación (para cargar el video) y el audio arranca exactamente en t = 0; los rayos terminan en el 29,0 y la muerte llega al 30,0. En cada golpe del audio salen chispas en el juego.
+- **Cámara:** una entidad viva toma la dirección de `yHeadRot`; antes solo se fijaba `yRot` y por eso no apuntaba al jugador.
+- **Cuerpo de ceniza:** al morir queda una entidad (`ruletas:cuerpo_ceniza`) con el modelo del jugador arrodillado, de ceniza. Se guarda con el mundo y se vuelve más transparente y se deshace en **5 días de Minecraft** (cuenta el tiempo del día, así que dormir también la deshace); suelta ceniza mientras tanto. Debajo queda una capa de ceniza 3x3 que también se deshace.
