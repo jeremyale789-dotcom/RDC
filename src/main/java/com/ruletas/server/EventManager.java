@@ -15,6 +15,9 @@ import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import com.ruletas.entity.ModEntities;
 import com.ruletas.entity.NukeEntity;
 import com.ruletas.entity.AshBodyEntity;
+import com.ruletas.entity.MeteorEntity;
+import com.ruletas.entity.SacBeamEntity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.particles.DustParticleOptions;
@@ -82,14 +85,14 @@ public final class EventManager {
     private static UUID sacId;
     private static Vec3 sacPos;
     private static float sacYaw;
+    private static SacBeamEntity beam;
     private static boolean autoMeteors = true;     // false = los meteoritos solo caen cuando los pides con /evento meteorito
 
     // ---- meteoritos
     private record Saved(ResourceKey<Level> dim, double x, double y, double z, float yaw, float pitch) {}
     private static final class Meteor {
         Vec3 pos, vel;
-        final List<FallingBlockEntity> parts = new ArrayList<>();
-        final List<Vec3> offs = new ArrayList<>();
+        MeteorEntity ent;
     }
     private static int metTick = -1;
     private static double destX, destZ;
@@ -207,31 +210,17 @@ public final class EventManager {
             // carga de energía (preparación y primeros segundos)
             if (s < 60) lvl.sendParticles(ParticleTypes.END_ROD, sacPos.x, sacPos.y + 1.0, sacPos.z, 6, 1.2, 1.2, 1.2, 0.06);
 
-            // rayos por los ojos hacia el cielo: del segundo 2,0 al 29,0 del audio
-            if (s >= 40 && s <= 580) {
-                double yawR = Math.toRadians(sacYaw);
-                double rx = Math.cos(yawR) * 0.14, rz = Math.sin(yawR) * 0.14;
-                double ey = sacPos.y + 1.62 - 0.32;         // arrodillado: los ojos van más bajos
-                DustParticleOptions red = new DustParticleOptions(new Vector3f(1f, 0.05f, 0.05f), 2.2f);
-                DustParticleOptions core = new DustParticleOptions(new Vector3f(1f, 0.85f, 0.85f), 1.2f);
-                for (int side = -1; side <= 1; side += 2) {
-                    double bx = sacPos.x + rx * side, bz = sacPos.z + rz * side;
-                    for (double h = 0; h < 70; h += 1.3) {
-                        forced(lvl, red, bx, ey + h, bz, 1, 0.06, 0.0);
-                        if (((int) (h * 10) % 2) == 0) forced(lvl, core, bx, ey + h, bz, 1, 0.02, 0.0);
-                    }
-                    forced(lvl, ParticleTypes.FLAME, bx, ey, bz, 3, 0.15, 0.02);
-                }
-                if (s % 4 == 0) forced(lvl, ParticleTypes.ELECTRIC_SPARK, sacPos.x, sacPos.y + 1.2, sacPos.z, 8, 1.0, 0.3);
-            }
-            // destello de energía en cada golpe del audio
-            for (int pulse : PULSES) {
-                if (s == pulse) {
-                    forced3(lvl, ParticleTypes.ELECTRIC_SPARK, sacPos.x, sacPos.y + 1.0, sacPos.z, 80, 2.5, 1.5, 2.5, 0.25);
-                    forced3(lvl, ParticleTypes.END_ROD, sacPos.x, sacPos.y + 1.0, sacPos.z, 40, 2.0, 1.2, 2.0, 0.2);
+            // rayos por los ojos hacia el cielo: del segundo 2,0 al 29,0 del audio (los dibuja BeamRenderer, con latido en cada golpe)
+            if (s == 40 && beam == null) {
+                beam = ModEntities.SAC_BEAM.get().create(lvl);
+                if (beam != null) {
+                    beam.setPos(sacPos.x, sacPos.y, sacPos.z);
+                    beam.setYRot(sacYaw);
+                    lvl.addFreshEntity(beam);
                 }
             }
         } else if (s == SAC_TICKS) {
+            if (beam != null) { beam.discard(); beam = null; }
             killSacrificed(server, t);                         // la muerte llega justo cuando termina el audio (30 s)
         }
 
@@ -260,6 +249,7 @@ public final class EventManager {
 
     /** Fin del evento (o cancelación): devuelve la cámara a todos y suelta al jugador si seguía vivo. */
     private static void endSacrifice(MinecraftServer server, ServerPlayer t, boolean ignored) {
+        if (beam != null) { beam.discard(); beam = null; }
         ModNet.sendToAll(new FxPacket(6, 0, 0, ""));
         ServerPlayer p = t != null ? t : (sacId == null ? null : server.getPlayerList().getPlayer(sacId));
         if (p != null) {
@@ -437,21 +427,16 @@ public final class EventManager {
         while (it.hasNext()) {
             Meteor m = it.next();
             Vec3 next = m.pos.add(m.vel);
-            FallingBlockEntity first = m.parts.get(0);
             BlockHitResult hit = lvl.clip(new ClipContext(m.pos, next.add(m.vel.normalize().scale(3.5)),
-                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, first));
+                    ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, m.ent));
             if (hit.getType() != HitResult.Type.MISS || next.y < lvl.getMinBuildHeight()) {
                 impact(lvl, hit.getType() != HitResult.Type.MISS ? hit.getLocation() : next, rnd, true);
-                for (FallingBlockEntity f : m.parts) f.discard();
+                m.ent.discard();
                 it.remove();
                 continue;
             }
             m.pos = next;
-            for (int i = 0; i < m.parts.size(); i++) {
-                Vec3 o = m.offs.get(i);
-                m.parts.get(i).setPos(next.x + o.x, next.y + o.y, next.z + o.z);
-            }
-            trail(lvl, next, m.vel);
+            m.ent.setPos(next.x, next.y - 1.0, next.z);          // la entidad dibuja desde su base; su centro queda en next
             if (k % 8 == 0) lvl.playSound(null, next.x, next.y, next.z, SoundEvents.FIRECHARGE_USE, SoundSource.AMBIENT, 8f, 0.5f);
         }
 
@@ -488,39 +473,16 @@ public final class EventManager {
         BlockPos sp = BlockPos.containing(start);
         if (!lvl.hasChunkAt(sp)) { impact(lvl, target, rnd, true); return; }
         sound(lvl, "meteor_fly", target.x, target.y, target.z, 14f, 1f);     // crece durante 3 s y llega a su punto máximo justo al impactar
+        MeteorEntity ent = ModEntities.METEOR.get().create(lvl);
+        if (ent == null) return;
+        // la rotación apunta en la dirección de vuelo (el renderizador dibuja la cola hacia el lado contrario)
+        ent.setYRot((float) Math.toDegrees(Math.atan2(-vel.x, vel.z)));
+        ent.setXRot((float) -Math.toDegrees(Math.atan2(vel.y, Math.hypot(vel.x, vel.z))));
+        ent.setPos(start.x, start.y - 1.0, start.z);
+        lvl.addFreshEntity(ent);
         Meteor m = new Meteor();
-        m.pos = start; m.vel = vel;
-        // roca esférica de 19 bloques (radio ~1,5) con núcleo fundido y texturas propias
-        List<int[]> cluster = new ArrayList<>();
-        for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
-            if (x * x + y * y + z * z <= 2) cluster.add(new int[]{x, y, z});
-        for (int[] o : cluster) {
-            BlockState st = (o[0] == 0 && o[1] == 0 && o[2] == 0) || (Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]) == 1 && rnd.nextInt(3) == 0)
-                    ? ModBlocks.METEORITO_NUCLEO.get().defaultBlockState() : ModBlocks.METEORITO.get().defaultBlockState();
-            FallingBlockEntity fb = FallingBlockEntity.fall(lvl, sp.offset(o[0], o[1], o[2]), st);
-            fb.dropItem = false;
-            fb.setNoGravity(true);
-            fb.setDeltaMovement(Vec3.ZERO);
-            m.parts.add(fb);
-            m.offs.add(new Vec3(o[0], o[1], o[2]));
-        }
+        m.pos = start; m.vel = vel; m.ent = ent;
         METEORS.add(m);
-    }
-
-    /** Bola de fuego con cola naranja: cabeza brillante y un rastro de ~30 bloques que se oscurece hacia atrás. */
-    private static void trail(ServerLevel lvl, Vec3 head, Vec3 vel) {
-        Vec3 back = vel.normalize().scale(-1);
-        forced3(lvl, ParticleTypes.FLAME, head.x, head.y + 1, head.z, 30, 1.6, 1.6, 1.6, 0.03);
-        forced3(lvl, ParticleTypes.LAVA, head.x, head.y + 1, head.z, 6, 1.4, 1.4, 1.4, 0.0);
-        forced3(lvl, new DustParticleOptions(new Vector3f(1f, 0.92f, 0.4f), 4f), head.x, head.y + 1, head.z, 10, 1.2, 1.2, 1.2, 0.0);
-        for (int i = 1; i <= 9; i++) {
-            Vec3 p = head.add(back.scale(i * 3.2));
-            float f = i / 9f;
-            double sp = 0.9 + 0.12 * i;
-            forced3(lvl, new DustParticleOptions(new Vector3f(1f, 0.55f - 0.35f * f, 0.02f), 3.4f - 1.4f * f), p.x, p.y + 1, p.z, 8, sp, sp, sp, 0.0);
-            if (i % 2 == 0) forced3(lvl, ParticleTypes.FLAME, p.x, p.y + 1, p.z, 3, 0.6, 0.6, 0.6, 0.01);
-            if (i >= 4) forced3(lvl, ParticleTypes.LARGE_SMOKE, p.x, p.y + 1, p.z, 2, 1.2, 1.2, 1.2, 0.0);
-        }
     }
 
     // ---- impacto tipo bomba nuclear: destello, cráter enorme, onda expansiva que daña toda el área y hongo de humo
@@ -591,6 +553,44 @@ public final class EventManager {
     }
 
     /** Onda expansiva: un frente que avanza 4 bloques/tick hasta 200 bloques y daña, empuja y quema lo que alcanza (la ve NukeRenderer). */
+    /** A partir de este tiempo (segundos de evento) la onda hace daño letal garantizado a cualquiera que alcance. */
+    private static final double FULL_LETHAL_AFTER = 180;
+
+    /**
+     * Daño crudo mínimo para que, DESPUÉS de las reducciones de la víctima, quede al menos su vida + absorción + margen.
+     * Se calcula con las fórmulas de Minecraft con los valores REALES de la víctima (armadura y dureza de sus atributos) y suponiendo
+     * lo peor para nosotros en encantamientos (Protección contra explosiones IV en las 4 piezas = tope del 80 %) y su efecto de Resistencia.
+     * Armadura: reducción = clamp(armadura - daño / (2 + dureza/4), armadura * 0.2, 20) / 25.
+     * Con netherite completa (20 de armadura, 12 de dureza) eso da 80 % para daños pequeños y 16 % para daños altos; con Protección IV
+     * el 80 % extra: hacen falta unos 215 de daño crudo para vencer 20 corazones + 16 de absorción, y 40 para una persona sin armadura.
+     */
+    private static double lethalRaw(LivingEntity e) {
+        double armor = e.getAttributeValue(Attributes.ARMOR), tough = e.getAttributeValue(Attributes.ARMOR_TOUGHNESS);
+        double target = e.getHealth() + e.getAbsorptionAmount() + 6.0;
+        MobEffectInstance r = e.getEffect(MobEffects.DAMAGE_RESISTANCE);
+        double res = r == null ? 1.0 : Math.max(0.0, 1.0 - 0.2 * (r.getAmplifier() + 1));
+        double ench = 0.8;                                     // peor caso: tope de protección por encantamientos
+        double lo = 1, hi = 1.0e5;
+        for (int i = 0; i < 60; i++) {
+            double d = (lo + hi) / 2;
+            double g = Math.max(armor * 0.2, Math.min(20.0, armor - d / (2 + tough / 4.0)));
+            double fin = d * (1 - g / 25.0) * res * (1 - ench);
+            if (fin >= target) hi = d; else lo = d;
+        }
+        return hi;
+    }
+
+    /**
+     * Daño progresivo: al empezar cada impacto hace apenas el 10 % (y menos con la distancia) del daño letal de esa víctima;
+     * crece con el tiempo y a los 3 minutos llega al 100 % en TODO el alcance de la onda: sí o sí revienta un tótem.
+     */
+    private static float damageFor(LivingEntity e, double dist) {
+        double f = Math.min(1.0, (metTick / 20.0) / FULL_LETHAL_AFTER);
+        double prog = f * f * (3 - 2 * f);
+        double falloff = Math.max(0.0, 1 - dist / SHOCK_R);
+        return (float) Math.min(lethalRaw(e) * (0.10 * falloff * (1 - prog) + prog), 1.0e6);
+    }
+
     private static void shock(Nuke n, int age) {
         ServerLevel lvl = n.lvl;
         double r = (age + 1) * 4.0;
@@ -600,8 +600,7 @@ public final class EventManager {
             double dist = e.position().distanceTo(n.at);
             if (dist > r || dist > SHOCK_R) continue;
             n.hit.add(e.getUUID());
-            // daño enorme y casi igual en toda la onda: nadie sobrevive sin tótem, y quien lo tiene lo gasta sí o sí
-            float dmg = (float) (150 * Math.pow(1 - dist / SHOCK_R, 0.9) + 14);
+            float dmg = damageFor(e, dist);
             e.invulnerableTime = 0;
             e.hurt(lvl.damageSources().explosion(null, null), dmg);
             Vec3 dir = e.position().subtract(n.at).normalize();
@@ -613,7 +612,7 @@ public final class EventManager {
 
     private static void endMeteors(MinecraftServer server, boolean announce) {
         ServerLevel over = server.overworld();
-        for (Meteor m : METEORS) for (FallingBlockEntity f : m.parts) f.discard();
+        for (Meteor m : METEORS) m.ent.discard();
         METEORS.clear();
         NUKES.clear();
         FAR.clear();

@@ -1,0 +1,31 @@
+package com.ruletas.entity;
+
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.Level;
+
+/**
+ * Un meteorito en vuelo. El servidor lo mueve cada tick (EventManager) y le pone la rotación según su velocidad;
+ * MeteorRenderer dibuja la roca, el halo de fuego y la cola con geometría y texturas propias (sin partículas).
+ */
+public class MeteorEntity extends Entity {
+    public MeteorEntity(EntityType<? extends MeteorEntity> type, Level level) {
+        super(type, level);
+        noPhysics = true;
+    }
+
+    @Override protected void defineSynchedData(SynchedEntityData.Builder builder) { }
+    @Override protected void readAdditionalSaveData(CompoundTag tag) { }
+    @Override protected void addAdditionalSaveData(CompoundTag tag) { }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (tickCount > 400 && !level().isClientSide) discard();
+    }
+
+    @Override public boolean shouldRenderAtSqrDistance(double d) { return true; }
+    @Override public boolean isPickable() { return false; }
+}
