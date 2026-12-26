@@ -79,8 +79,9 @@ public final class EventManager {
     private static final double BORDER_SIZE = 1000;         // diámetro de la zona/barrera (1000 bloques)
     private static final double MIN_DIST = 1000, MAX_DIST = 2000;   // distancia de la zona a la cama de un jugador
     private static final double LOBBY_X = 0, LOBBY_Z = 0, LOBBY_MARGIN = 500;   // la zona nunca queda a menos de 500 bloques del lobby (0,0)
-    private static final int BASE_CRATER = 18;              // radio base del cráter (bloques); +1,5 por cada minuto que pasa
-    private static final double CRATER_PER_MINUTE = 1.5;
+    private static final int BASE_CRATER = 18;              // radio del primer cráter (bloques)
+    private static final int CRATER_STEP = 9;               // cuánto crece siempre (el 50 % de 18) ...
+    private static final int STEP_MINUTES = 2;              // ... cada 2 minutos: 18, 27, 36, 45, 54
     private static final double SHOCK_R = 200;              // alcance de la onda expansiva (200 bloques)
 
     // ---- sacrificio
@@ -339,8 +340,14 @@ public final class EventManager {
     /** Minuto del evento (0 = primer minuto). */
     private static int minute() { return Math.max(0, metTick) / 1200; }
 
-    /** Factor de tamaño de meteoritos y explosiones: crece 1,5 bloques de radio cada minuto. */
-    private static float sizeFactor() { return (float) ((BASE_CRATER + CRATER_PER_MINUTE * minute()) / BASE_CRATER); }
+    /** Cuántas veces ha crecido ya el cráter (cada 2 minutos una vez). */
+    private static int craterStep() { return minute() / STEP_MINUTES; }
+
+    /** Radio del cráter ahora mismo: 18 + 9 por cada 2 minutos transcurridos. */
+    private static int craterRadius() { return BASE_CRATER + CRATER_STEP * craterStep(); }
+
+    /** Factor de tamaño de meteoritos y explosiones: igual de proporcional que el cráter (1, 1,5, 2, 2,5, 3). */
+    private static float sizeFactor() { return craterRadius() / (float) BASE_CRATER; }
 
     /** Distancia del punto del cuadrado de la zona más cercano al lobby. */
     private static double zoneDistToLobby(double cx, double cz) {
@@ -505,7 +512,7 @@ public final class EventManager {
     private static void impact(ServerLevel lvl, Vec3 at, Random rnd, boolean carve) {
         if (NUKES.size() >= 6) return;
         Nuke n = new Nuke();
-        n.lvl = lvl; n.at = at; n.c = BlockPos.containing(at); n.radius = (int) Math.round(BASE_CRATER + rnd.nextInt(5) + CRATER_PER_MINUTE * minute()); n.carve = carve;
+        n.lvl = lvl; n.at = at; n.c = BlockPos.containing(at); n.radius = craterRadius(); n.carve = carve;
         NukeEntity vis = ModEntities.NUKE.get().create(lvl);          // la explosión que se ve (geometría 3D con texturas propias)
         if (vis != null) { vis.setSize(n.radius / (float) BASE_CRATER); vis.setPos(at.x, at.y, at.z); lvl.addFreshEntity(vis); }
         sound(lvl, "nuke_boom", at.x, at.y, at.z, 20f, 1f);
@@ -517,40 +524,49 @@ public final class EventManager {
         while (it.hasNext()) {
             Nuke n = it.next();
             int age = n.age++;
-            if (n.carve && age < 8) carve(n, age);
-            if (n.carve && age == 8) scorch(n, rnd);
+            int steps = Math.max(8, n.radius / 2);                  // cráteres grandes: más ticks para no congelar el servidor
+            if (n.carve && age < steps) carve(n, age, steps);
+            if (n.carve && age == steps) scorch(n, rnd);
             if (age == 10) sound(n.lvl, "nuke_boom", n.at.x, n.at.y, n.at.z, 8f, 0.7f);   // eco grave de la onda
             if (age < 50) shock(n, age);
-            if (age >= 60) it.remove();
+            if (age >= 60 && age >= Math.max(8, n.radius / 2) + 5) it.remove();
         }
     }
 
     /** Cava el cráter por capas (de dentro hacia fuera) en 8 ticks para no congelar el servidor. Sin drops. */
-    private static void carve(Nuke n, int step) {
+    private static void carve(Nuke n, int step, int steps) {
         ServerLevel lvl = n.lvl;
         int R = n.radius;
-        double lo = R * step / 8.0, hi = R * (step + 1) / 8.0;
+        double lo = R * step / (double) steps, hi = R * (step + 1) / (double) steps;
+        double lo2 = lo * lo, hi2 = hi * hi, R2 = (double) R * R, lining2 = (R - 1.5) * (R - 1.5);
+        final double DEEP = 1.7;                                   // el cuenco es menos profundo que ancho (profundidad ~ R / 1,7)
+        int depth = (int) (R / DEEP) + 1;
         BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
-        int cy = n.c.getY() + (int) (R * 0.2);
-        for (int dx = -R; dx <= R; dx++) for (int dy = -R; dy <= R; dy++) for (int dz = -R; dz <= R; dz++) {
-            double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (d < lo || d >= hi || d > R) continue;
-            mp.set(n.c.getX() + dx, cy + dy, n.c.getZ() + dz);
-            if (!lvl.hasChunkAt(mp)) continue;
-            BlockState st = lvl.getBlockState(mp);
-            if (st.isAir() || st.is(Blocks.BEDROCK)) continue;
-            BlockState put = Blocks.AIR.defaultBlockState();
-            if (d >= R - 1.5 && dy < 0) {                           // forro del cráter: magma y obsidiana
-                double r = (dx * 31 + dz * 17 + dy * 7) & 7;
-                put = r < 3 ? Blocks.MAGMA_BLOCK.defaultBlockState() : (r < 5 ? Blocks.OBSIDIAN.defaultBlockState() : st);
+        int cy = n.c.getY() + (int) (R * 0.15);
+        for (int dx = -R; dx <= R; dx++) for (int dz = -R; dz <= R; dz++) {
+            int h2 = dx * dx + dz * dz;
+            if (h2 > R2) continue;
+            for (int dy = -depth; dy <= R; dy++) {
+                double ys = dy < 0 ? dy * DEEP : dy;
+                double d2 = h2 + ys * ys;
+                if (d2 < lo2 || d2 >= hi2 || d2 > R2) continue;
+                mp.set(n.c.getX() + dx, cy + dy, n.c.getZ() + dz);
+                if (!lvl.hasChunkAt(mp)) continue;
+                BlockState st = lvl.getBlockState(mp);
+                if (st.isAir() || st.is(Blocks.BEDROCK)) continue;
+                BlockState put = Blocks.AIR.defaultBlockState();
+                if (d2 >= lining2 && dy < 0) {                      // forro del cráter: magma y obsidiana
+                    int r = (dx * 31 + dz * 17 + dy * 7) & 7;
+                    put = r < 3 ? Blocks.MAGMA_BLOCK.defaultBlockState() : (r < 5 ? Blocks.OBSIDIAN.defaultBlockState() : st);
+                }
+                lvl.setBlock(mp, put, 2 | 16);
             }
-            lvl.setBlock(mp, put, 2 | 16);
         }
     }
 
     private static void scorch(Nuke n, Random rnd) {
         ServerLevel lvl = n.lvl;
-        for (int i = 0; i < 90; i++) {
+        for (int i = 0; i < 40 + n.radius * 3; i++) {
             double a = rnd.nextDouble() * Math.PI * 2, r = n.radius * 0.6 + rnd.nextDouble() * (n.radius + 14);
             int x = (int) (n.at.x + Math.cos(a) * r), z = (int) (n.at.z + Math.sin(a) * r);
             BlockPos probe = new BlockPos(x, n.c.getY(), z);
