@@ -42,7 +42,7 @@ public final class PoseEvents {
 
         PoseStack ps = e.getPoseStack();
         ps.pushPose();
-        float yaw = Mth.rotLerp(e.getPartialTick(), p.yBodyRotO, p.yBodyRot);
+        float yaw = SacrificeFx.poseYaw();                                   // fijo: igual que el rayo y la cámara
         ps.mulPose(Axis.YP.rotationDegrees(180f - yaw));
         ps.scale(-1f, -1f, 1f);
         ps.scale(0.9375f, 0.9375f, 0.9375f);

@@ -1,6 +1,8 @@
 package com.ruletas.entity;
 
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -19,7 +21,13 @@ public class NukeEntity extends Entity {
         noPhysics = true;
     }
 
-    @Override protected void defineSynchedData(SynchedEntityData.Builder builder) { }
+    /** Factor de tamaño (1 = el inicial). Crece 1,5 bloques de radio por cada minuto del evento. */
+    private static final EntityDataAccessor<Float> SIZE = SynchedEntityData.defineId(NukeEntity.class, EntityDataSerializers.FLOAT);
+
+    public float size() { return entityData.get(SIZE); }
+    public void setSize(float f) { entityData.set(SIZE, f); }
+
+    @Override protected void defineSynchedData(SynchedEntityData.Builder builder) { builder.define(SIZE, 1f); }
     @Override protected void readAdditionalSaveData(CompoundTag tag) { }
     @Override protected void addAdditionalSaveData(CompoundTag tag) { }
 

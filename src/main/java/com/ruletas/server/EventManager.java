@@ -29,6 +29,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -78,6 +79,8 @@ public final class EventManager {
     private static final double BORDER_SIZE = 1000;         // diámetro de la zona/barrera (1000 bloques)
     private static final double MIN_DIST = 1000, MAX_DIST = 2000;   // distancia de la zona a la cama de un jugador
     private static final double LOBBY_X = 0, LOBBY_Z = 0, LOBBY_MARGIN = 500;   // la zona nunca queda a menos de 500 bloques del lobby (0,0)
+    private static final int BASE_CRATER = 18;              // radio base del cráter (bloques); +1,5 por cada minuto que pasa
+    private static final double CRATER_PER_MINUTE = 1.5;
     private static final double SHOCK_R = 200;              // alcance de la onda expansiva (200 bloques)
 
     // ---- sacrificio
@@ -333,6 +336,12 @@ public final class EventManager {
     }
 
     // =========================================================== meteoritos
+    /** Minuto del evento (0 = primer minuto). */
+    private static int minute() { return Math.max(0, metTick) / 1200; }
+
+    /** Factor de tamaño de meteoritos y explosiones: crece 1,5 bloques de radio cada minuto. */
+    private static float sizeFactor() { return (float) ((BASE_CRATER + CRATER_PER_MINUTE * minute()) / BASE_CRATER); }
+
     /** Distancia del punto del cuadrado de la zona más cercano al lobby. */
     private static double zoneDistToLobby(double cx, double cz) {
         double h = BORDER_SIZE / 2;
@@ -478,6 +487,7 @@ public final class EventManager {
         // la rotación apunta en la dirección de vuelo (el renderizador dibuja la cola hacia el lado contrario)
         ent.setYRot((float) Math.toDegrees(Math.atan2(-vel.x, vel.z)));
         ent.setXRot((float) -Math.toDegrees(Math.atan2(vel.y, Math.hypot(vel.x, vel.z))));
+        ent.setSize(sizeFactor());
         ent.setPos(start.x, start.y - 1.0, start.z);
         lvl.addFreshEntity(ent);
         Meteor m = new Meteor();
@@ -495,9 +505,9 @@ public final class EventManager {
     private static void impact(ServerLevel lvl, Vec3 at, Random rnd, boolean carve) {
         if (NUKES.size() >= 6) return;
         Nuke n = new Nuke();
-        n.lvl = lvl; n.at = at; n.c = BlockPos.containing(at); n.radius = 18 + rnd.nextInt(7); n.carve = carve;
+        n.lvl = lvl; n.at = at; n.c = BlockPos.containing(at); n.radius = (int) Math.round(BASE_CRATER + rnd.nextInt(5) + CRATER_PER_MINUTE * minute()); n.carve = carve;
         NukeEntity vis = ModEntities.NUKE.get().create(lvl);          // la explosión que se ve (geometría 3D con texturas propias)
-        if (vis != null) { vis.setPos(at.x, at.y, at.z); lvl.addFreshEntity(vis); }
+        if (vis != null) { vis.setSize(n.radius / (float) BASE_CRATER); vis.setPos(at.x, at.y, at.z); lvl.addFreshEntity(vis); }
         sound(lvl, "nuke_boom", at.x, at.y, at.z, 20f, 1f);
         NUKES.add(n);
     }
@@ -553,8 +563,17 @@ public final class EventManager {
     }
 
     /** Onda expansiva: un frente que avanza 4 bloques/tick hasta 200 bloques y daña, empuja y quema lo que alcanza (la ve NukeRenderer). */
-    /** A partir de este tiempo (segundos de evento) la onda hace daño letal garantizado a cualquiera que alcance. */
-    private static final double FULL_LETHAL_AFTER = 180;
+    /** En los últimos 3 minutos (quedan 3, 2 y 1) cada impacto revienta un tótem sí o sí. */
+    private static boolean finalPhase() { return metTick >= MET_TICKS - 3 * 1200; }
+    private static final int GRACE_TICKS = 60;              // 3 s sin daño tras reventar un tótem (solo en la fase final)
+    private static final Map<UUID, Integer> GRACE = new HashMap<>();
+
+    private static int totems(LivingEntity e) {
+        int n = 0;
+        if (e.getMainHandItem().is(Items.TOTEM_OF_UNDYING)) n += e.getMainHandItem().getCount();
+        if (e.getOffhandItem().is(Items.TOTEM_OF_UNDYING)) n += e.getOffhandItem().getCount();
+        return n;
+    }
 
     /**
      * Daño crudo mínimo para que, DESPUÉS de las reducciones de la víctima, quede al menos su vida + absorción + margen.
@@ -581,14 +600,16 @@ public final class EventManager {
     }
 
     /**
-     * Daño progresivo: al empezar cada impacto hace apenas el 10 % (y menos con la distancia) del daño letal de esa víctima;
-     * crece con el tiempo y a los 3 minutos llega al 100 % en TODO el alcance de la onda: sí o sí revienta un tótem.
+     * Daño del frente de la onda:
+     *  - minutos 10 a 4 (quedan más de 3): 2 de daño crudo en el primer minuto y +2 por cada minuto que pasa, algo menos con la distancia.
+     *    Es un daño normal: la armadura y los encantamientos lo reducen como siempre.
+     *  - últimos 3 minutos: el daño crudo exacto que supera vida + absorción + 6 tras las reducciones de la víctima ({@link #lethalRaw}),
+     *    en todo el alcance: revienta un tótem sí o sí.
      */
     private static float damageFor(LivingEntity e, double dist) {
-        double f = Math.min(1.0, (metTick / 20.0) / FULL_LETHAL_AFTER);
-        double prog = f * f * (3 - 2 * f);
+        if (finalPhase()) return (float) Math.min(lethalRaw(e), 1.0e6);
         double falloff = Math.max(0.0, 1 - dist / SHOCK_R);
-        return (float) Math.min(lethalRaw(e) * (0.10 * falloff * (1 - prog) + prog), 1.0e6);
+        return (float) (2.0 * (minute() + 1) * (0.35 + 0.65 * falloff));
     }
 
     private static void shock(Nuke n, int age) {
@@ -600,9 +621,13 @@ public final class EventManager {
             double dist = e.position().distanceTo(n.at);
             if (dist > r || dist > SHOCK_R) continue;
             n.hit.add(e.getUUID());
+            if (finalPhase() && GRACE.getOrDefault(e.getUUID(), -1) > metTick) continue;       // 3 s de gracia tras reventar un tótem
             float dmg = damageFor(e, dist);
+            int totemsBefore = totems(e);
             e.invulnerableTime = 0;
             e.hurt(lvl.damageSources().explosion(null, null), dmg);
+            if (finalPhase() && totemsBefore > 0 && e.isAlive() && totems(e) < totemsBefore)    // se le reventó un tótem
+                GRACE.put(e.getUUID(), metTick + GRACE_TICKS);
             Vec3 dir = e.position().subtract(n.at).normalize();
             e.push(dir.x * 1.8, 0.9, dir.z * 1.8);
             e.hurtMarked = true;
@@ -616,6 +641,7 @@ public final class EventManager {
         METEORS.clear();
         NUKES.clear();
         FAR.clear();
+        GRACE.clear();
         WorldBorder b = over.getWorldBorder();
         b.setCenter(oldCx, oldCz);
         b.setSize(oldSize);

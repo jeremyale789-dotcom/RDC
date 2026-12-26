@@ -33,6 +33,7 @@ public final class SacrificeFx {
     private static ArmorStand cam;
     private static double camX, camY, camZ;
     private static float camYaw, camPitch;
+    private static float poseYaw;
     private static long startNs;
     private static UUID target;
     private static CameraType prevCam;
@@ -56,6 +57,7 @@ public final class SacrificeFx {
             id = UUID.fromString(d[0]);
             px = Double.parseDouble(d[1]); py = Double.parseDouble(d[2]); pz = Double.parseDouble(d[3]);
             pyaw = Float.parseFloat(d[4]);
+            poseYaw = pyaw;
         } catch (RuntimeException e) {
             return;
         }
@@ -103,6 +105,9 @@ public final class SacrificeFx {
         camSet = false;
         cam = null;
     }
+
+    /** Hacia dónde mira el cuerpo del sacrificado (fijo: así la pose, la cámara y el rayo coinciden siempre). */
+    public static float poseYaw() { return poseYaw; }
 
     public static boolean isPosed(UUID id) { return active && id.equals(target); }
 

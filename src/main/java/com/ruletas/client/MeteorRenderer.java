@@ -44,6 +44,8 @@ public class MeteorRenderer extends EntityRenderer<MeteorEntity> {
 
         ps.pushPose();
         ps.translate(0, 1.0, 0);                                           // el centro del meteorito (la caja mide 2)
+        float sz = e.size();
+        ps.scale(sz, sz, sz);                                              // crece 1,5 bloques de radio por minuto
 
         // ---- cola: se dibuja orientada hacia atrás (el eje Y local apunta contra la velocidad)
         ps.pushPose();

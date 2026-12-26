@@ -54,14 +54,14 @@ public class NukeRenderer extends EntityRenderer<NukeEntity> {
         float t = tk / 20f;                                       // segundos
         float fade = 1f - smooth((t - 11f) / 5f);                // todo se desvanece entre los 11 y los 16 s
         if (fade <= 0.01f) return;
+        float size = e.size();
         ps.pushPose();
+        ps.pushPose();
+        ps.scale(size, size, size);                              // el cráter (y la explosión) crecen 1,5 bloques de radio por minuto
 
-        // ===== pilar de luz + destello (0 - 1,4 s)
+        // ===== destello (0 - 1,4 s)
         if (t < 1.4f) {
             float a = 1f - smooth(t / 1.4f);
-            float pr = 4f + 5f * smooth(t / 0.4f);
-            Mesh.tube(ps, buf.getBuffer(flash()), pr, pr * 0.45f, 160f, 16, 8, 1f, 1f, 0f, 0f,
-                    argb(a, 1f, 0.95f, 0.8f), argb(a * 0.2f, 1f, 0.8f, 0.5f), FULL, 0f, 0f);
             float r = 10f + 46f * smooth(t / 0.55f);
             ps.pushPose(); ps.translate(0, r * 0.35f, 0);
             Mesh.ellipsoid(ps, buf.getBuffer(flash()), r, r, r, 14, 20, 1f, 1f, 0f, 0f, argb(a, 1f, 1f, 1f), FULL, 0f, 0f);
@@ -91,22 +91,33 @@ public class NukeRenderer extends EntityRenderer<NukeEntity> {
             ps.popPose();
         }
 
-        // ===== tallo (desde 0,3 s): sube hasta 78 bloques; núcleo incandescente + humo + vórtices que lo envuelven
+        // ===== tallo (desde 0,3 s): columna de bolsas de fuego y humo apiladas y ondulantes (no un cilindro)
         float stemH = Math.min(78f, Math.max(0f, (t - 0.3f) * 16f));
         if (stemH > 1f) {
             float aStem = c01((t - 0.3f) / 0.8f) * fade;
             float glow = 1f - smooth((t - 1f) / 6f);
-            Mesh.tube(ps, buf.getBuffer(fire()), 4.5f, 7.5f, stemH, 22, 14, 1.2f, stemH / 14f, t * 0.05f, -t * 0.6f,
-                    argb(aStem * glow, 1f, 0.75f, 0.35f), argb(aStem * glow * 0.85f, 1f, 0.45f, 0.12f), FULL, 0.08f, t);
-            Mesh.tube(ps, buf.getBuffer(smoke()), 6.2f, 10.5f, stemH, 22, 14, 1.5f, stemH / 18f, -t * 0.04f, -t * 0.35f,
-                    argb(aStem * 0.9f, 0.55f, 0.5f, 0.48f), argb(aStem * 0.85f, 0.32f, 0.3f, 0.3f), FULL, 0.09f, t);
-            // anillos de vórtice que suben girando por el tallo
+            int n = 26;
+            for (int i = 0; i < n; i++) {
+                float f = i / (float) (n - 1);
+                float yy = f * stemH;
+                float sx = (float) Math.sin(t * 0.8f + f * 5.5f) * 2.6f * f, sz = (float) Math.cos(t * 0.65f + f * 4.1f) * 2.6f * f;
+                float rr = (3.4f + 8.8f * f * f + 2.4f * rnd(i, 21)) * (0.92f + 0.1f * (float) Math.sin(t * 1.7f + i));
+                ps.pushPose(); ps.translate(sx, yy, sz);
+                Mesh.ellipsoid(ps, buf.getBuffer(smoke()), rr * 1.3f, rr * 0.95f, rr * 1.3f, 10, 18, 1.5f, 1.5f, i * 0.17f, -t * 0.2f,
+                        argb(aStem * 0.8f, 0.55f - 0.2f * f, 0.5f - 0.2f * f, 0.47f - 0.19f * f), FULL, 0.16f, t + i);
+                float hot = glow * (1f - f * 0.55f);
+                if (hot > 0.03f)
+                    Mesh.ellipsoid(ps, buf.getBuffer(fire()), rr * 0.9f, rr * 0.72f, rr * 0.9f, 8, 14, 1.5f, 1.5f, i * 0.3f, -t * 0.5f,
+                            argb(aStem * hot, 1f, 0.6f, 0.2f), FULL, 0.14f, t * 1.3f + i);
+                ps.popPose();
+            }
+            // anillos de vórtice que suben girando
             for (int i = 0; i < 4; i++) {
                 float hh = ((t * 9f + i * 19f) % Math.max(10f, stemH));
-                float rr = 6.5f + 4f * (hh / Math.max(1f, stemH));
+                float rr = 7f + 5f * (hh / Math.max(1f, stemH));
                 ps.pushPose(); ps.translate(0, hh, 0); ps.mulPose(Axis.YP.rotationDegrees(t * 40f + i * 90f));
-                Mesh.torus(ps, buf.getBuffer(smoke()), rr, 1.6f, 26, 8, 3f, 1f, 0f, -t * 0.3f,
-                        argb(aStem * 0.6f * (1f - hh / Math.max(1f, stemH) * 0.5f), 0.6f, 0.55f, 0.5f), FULL);
+                Mesh.torus(ps, buf.getBuffer(smoke()), rr, 1.8f, 28, 8, 3f, 1f, 0f, -t * 0.3f,
+                        argb(aStem * 0.55f * (1f - hh / Math.max(1f, stemH) * 0.5f), 0.6f, 0.55f, 0.5f), FULL);
                 ps.popPose();
             }
         }
@@ -192,17 +203,17 @@ public class NukeRenderer extends EntityRenderer<NukeEntity> {
             Mesh.ring(ps, buf.getBuffer(fire()), 17f, 26f, 0.3f, 36, 4f, 1f, -t * 0.05f, argb(a * 0.4f * pul, 1f, 0.45f, 0.15f), FULL);
         }
 
-        // ===== onda expansiva de doble frente: muro de polvo + anillo plano + frente brillante, hasta 200 bloques
+        ps.popPose();                                            // fin del grupo escalado: la onda no depende del tamaño del cráter
+
+        // ===== onda expansiva: domo bajo de polvo + anillo plano + frente brillante, hasta 200 bloques
         float sr = tk * SHOCK_SPEED;
         if (sr > 1f && sr < SHOCK_R + 40f) {
             float a = (1f - smooth((sr - 90f) / 130f)) * Math.min(1f, sr / 12f);
-            float wallH = 6f + Math.min(sr * 0.10f, 14f);
-            Mesh.band(ps, buf.getBuffer(shock()), sr, wallH, 0.1f, 72, 10f, 1.5f, -t * 0.4f, 0f, argb(a * 0.9f, 1f, 0.82f, 0.62f), argb(0f, 1f, 0.8f, 0.6f), FULL);
+            float domeH = Math.min(sr * 0.30f, 55f);
+            Mesh.ellipsoid(ps, buf.getBuffer(shock()), sr, domeH, sr, 12, 56, 14f, 2f, -t * 0.2f, 0f, argb(a * 0.35f, 1f, 0.88f, 0.7f), FULL, 0f, 0f);
+            Mesh.ellipsoid(ps, buf.getBuffer(shock()), sr * 0.72f, domeH * 0.7f, sr * 0.72f, 10, 48, 12f, 2f, t * 0.15f, 0f, argb(a * 0.22f, 0.95f, 0.75f, 0.55f), FULL, 0f, 0f);
             Mesh.ring(ps, buf.getBuffer(shock()), Math.max(0f, sr - 22f), sr, 0.25f, 72, 12f, 1.2f, t * 0.2f, argb(a * 0.8f, 1f, 0.85f, 0.65f), FULL);
-            // frente interior retrasado (segundo anillo) y borde brillante
-            float sr2 = sr * 0.72f;
-            Mesh.band(ps, buf.getBuffer(shock()), sr2, wallH * 0.8f, 0.1f, 72, 9f, 1.5f, t * 0.3f, 0f, argb(a * 0.55f, 0.95f, 0.75f, 0.55f), argb(0f, 1f, 0.8f, 0.6f), FULL);
-            Mesh.band(ps, buf.getBuffer(flash()), sr, 3.5f, 0.1f, 72, 1f, 1f, 0f, 0f, argb(a * 0.75f, 1f, 0.95f, 0.8f), argb(0f, 1f, 0.9f, 0.7f), FULL);
+            Mesh.ring(ps, buf.getBuffer(flash()), Math.max(0f, sr - 4f), sr, 0.4f, 72, 1f, 1f, 0f, argb(a * 0.75f, 1f, 0.95f, 0.8f), FULL);
         }
         ps.popPose();
     }
